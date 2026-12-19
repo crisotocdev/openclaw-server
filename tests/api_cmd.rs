@@ -15,7 +15,7 @@ fn set_env(key: &str, value: &str) {
 
 #[tokio::test]
 async fn ping_works() {
-    let app = clawdbot_server::app::build_router();
+    let app = meribot_core::app::build_router();
 
     let req = Request::builder()
         .method("GET")
@@ -32,10 +32,10 @@ async fn ping_works() {
 
 #[tokio::test]
 async fn cmd_admin_ping_ok() {
-    set_env("CLAWDBOT_ADMIN_TOKEN", "admin123");
-    set_env("CLAWDBOT_USER_TOKEN", "user123");
+    set_env("MERIBOT_ADMIN_TOKEN", "admin123");
+    set_env("MERIBOT_USER_TOKEN", "user123");
 
-    let app = clawdbot_server::app::build_router();
+    let app = meribot_core::app::build_router();
 
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 55555);
 
@@ -65,10 +65,10 @@ async fn cmd_admin_ping_ok() {
 
 #[tokio::test]
 async fn cmd_user_cannot_open_vscode() {
-    set_env("CLAWDBOT_ADMIN_TOKEN", "admin123");
-    set_env("CLAWDBOT_USER_TOKEN", "user123");
+    set_env("MERIBOT_ADMIN_TOKEN", "admin123");
+    set_env("MERIBOT_USER_TOKEN", "user123");
 
-    let app = clawdbot_server::app::build_router();
+    let app = meribot_core::app::build_router();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 55555);
 
     let mut req = Request::builder()
@@ -96,10 +96,10 @@ async fn cmd_user_cannot_open_vscode() {
 
 #[tokio::test]
 async fn cmd_invalid_token_returns_401() {
-    set_env("CLAWDBOT_ADMIN_TOKEN", "admin123");
-    set_env("CLAWDBOT_USER_TOKEN", "user123");
+    set_env("MERIBOT_ADMIN_TOKEN", "admin123");
+    set_env("MERIBOT_USER_TOKEN", "user123");
 
-    let app = clawdbot_server::app::build_router();
+    let app = meribot_core::app::build_router();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 55555);
 
     let mut req = Request::builder()

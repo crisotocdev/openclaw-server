@@ -1,5 +1,5 @@
 ========================================
-📘 CLAWDBOT – ROADMAP OFICIAL (Rust + Mobile)
+📘 MeriBot – ROADMAP OFICIAL (Rust + Mobile)
 ========================================
 
 🔹 PASO 2 — Elegir siguiente etapa
@@ -22,7 +22,7 @@ Configurar token en archivo local
 
 Resultado:
 
-Controlar Clawdbot sin usar PowerShell
+Controlar MeriBot sin usar PowerShell
 
 🔹 PASO 3B — Si se elige SEGURIDAD
 
@@ -50,7 +50,7 @@ Tabla notas
 
 Resultado:
 
-Clawdbot persistente
+MeriBot persistente
 
 🔹 PASO 4 — Documentación
 

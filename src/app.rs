@@ -8,7 +8,6 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 use std::time::Instant;
 use tower_http::cors::{Any, CorsLayer};
@@ -50,7 +49,7 @@ struct StatusResponse {
 
 async fn status() -> Json<StatusResponse> {
     Json(StatusResponse {
-        name: "Moltbot IA",
+        name: "MeriCore",
         version: env!("CARGO_PKG_VERSION"),
         online: true,
     })
@@ -139,14 +138,14 @@ async fn login(
     let ip = addr.ip().to_string();
 
     // Credenciales (con defaults)
-    let admin_user = env_or("MOLTBOT_ADMIN_USER", "admin");
-    let admin_pass = env_or("MOLTBOT_ADMIN_PASS", "admin123");
-    let user_user = env_or("MOLTBOT_USER_USER", "user");
-    let user_pass = env_or("MOLTBOT_USER_PASS", "user123");
+    let admin_user = env_or("MERIBOT_ADMIN_USER", "admin");
+    let admin_pass = env_or("MERIBOT_ADMIN_PASS", "admin123");
+    let user_user = env_or("MERIBOT_USER_USER", "user");
+    let user_pass = env_or("MERIBOT_USER_PASS", "user123");
 
     // Tokens reales (deben existir como env)
-    let admin_token = std::env::var("MOLTBOT_ADMIN_TOKEN").unwrap_or_default();
-    let user_token = std::env::var("MOLTBOT_USER_TOKEN").unwrap_or_default();
+    let admin_token = std::env::var("MERIBOT_ADMIN_TOKEN").unwrap_or_default();
+    let user_token = std::env::var("MERIBOT_USER_TOKEN").unwrap_or_default();
 
     // ADMIN
     if payload.user == admin_user && payload.pass == admin_pass && !admin_token.is_empty() {
@@ -239,9 +238,10 @@ async fn cmd(
 
     // 3) Ejecutar comando (sin token embebido)
     let started_at = *STARTED_AT.get_or_init(Instant::now);
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        commands::handle_message(role, msg, started_at)
-    }));
+    let result = tokio::task::spawn_blocking(move || {
+        commands::handle_message(role, &payload.message, started_at)
+    })
+    .await;
 
     let (ok, response) = match result {
         Ok((ok, resp)) => (ok, resp),
@@ -283,7 +283,7 @@ struct HelpResponse {
 
 async fn help() -> Json<HelpResponse> {
     Json(HelpResponse {
-        name: "moltbot",
+        name: "MeriCore",
         version: env!("CARGO_PKG_VERSION"),
         endpoints: vec![
             "GET /ping",

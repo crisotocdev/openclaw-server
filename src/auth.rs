@@ -1,7 +1,7 @@
 use std::env;
 
-const ADMIN_TOKEN_ENV: &str = "MOLTBOT_ADMIN_TOKEN";
-const USER_TOKEN_ENV: &str = "MOLTBOT_USER_TOKEN";
+const ADMIN_TOKEN_ENV: &str = "MERIBOT_ADMIN_TOKEN";
+const USER_TOKEN_ENV: &str = "MERIBOT_USER_TOKEN";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rol {

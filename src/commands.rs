@@ -1,4 +1,5 @@
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -43,13 +44,10 @@ fn format_uptime(started_at: Instant) -> String {
         result.push_str(&format!("{days}d "));
     }
 
-    result.push_str(&format!(
-        "{hours:02}:{minutes:02}:{seconds:02}"
-    ));
+    result.push_str(&format!("{hours:02}:{minutes:02}:{seconds:02}"));
 
     result
 }
-
 
 fn serialize_response<T: Serialize>(value: &T) -> (bool, String) {
     match serde_json::to_string(value) {
@@ -59,36 +57,29 @@ fn serialize_response<T: Serialize>(value: &T) -> (bool, String) {
 }
 
 fn status_response(started_at: Instant) -> (bool, String) {
-    /*
-     * System::new_all() realiza una primera lectura del sistema.
-     */
-    let mut system = System::new_all();
+    static METRICS: OnceLock<Mutex<(System, Instant)>> = OnceLock::new();
+    let metrics = METRICS.get_or_init(|| {
+        let mut system = System::new();
+        // La primera muestra de CPU necesita dos lecturas separadas.
+        system.refresh_cpu_usage();
+        thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+        system.refresh_cpu_usage();
+        system.refresh_memory();
+        Mutex::new((system, Instant::now()))
+    });
 
-    /*
-     * El uso de CPU se calcula comparando mediciones.
-     * Esperamos brevemente antes de refrescar nuevamente.
-     */
-    thread::sleep(Duration::from_millis(250));
-    system.refresh_all();
-
-    /*
-     * Calculamos el promedio de uso de todos los núcleos.
-     *
-     * Así evitamos depender de:
-     * - global_cpu_info(), utilizado por sysinfo antiguo.
-     * - global_cpu_usage(), utilizado por sysinfo nuevo.
-     */
-    let cpu_usage = {
-        let cpus = system.cpus();
-
-        if cpus.is_empty() {
-            0.0
-        } else {
-            let total_usage: f32 = cpus.iter().map(|cpu| cpu.cpu_usage()).sum();
-
-            total_usage / cpus.len() as f32
-        }
-    };
+    let mut guard = metrics.lock().unwrap_or_else(|err| err.into_inner());
+    let (system, updated) = &mut *guard;
+    if updated.elapsed() >= Duration::from_secs(1) {
+        system.refresh_cpu_usage();
+        system.refresh_memory();
+        *updated = Instant::now();
+    }
+    let cpus = system.cpus();
+    let cpu_usage = cpus.iter().map(|cpu| cpu.cpu_usage()).sum::<f32>() / cpus.len().max(1) as f32;
+    let ram_used = system.used_memory() as f64 / 1024.0 / 1024.0;
+    let ram_total = system.total_memory() as f64 / 1024.0 / 1024.0;
+    drop(guard);
 
     let response = StatusResponse {
         status: "online".to_string(),
@@ -102,8 +93,8 @@ fn status_response(started_at: Instant) -> (bool, String) {
          * Convertimos bytes a MiB.
          * El frontend divide posteriormente entre 1024 para mostrar GiB.
          */
-        ram_used: system.used_memory() as f64 / 1024.0 / 1024.0,
-        ram_total: system.total_memory() as f64 / 1024.0 / 1024.0,
+        ram_used,
+        ram_total,
     };
 
     serialize_response(&response)
@@ -161,7 +152,7 @@ pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, S
 
         "VERSION" => (
             true,
-            format!("MOLTBOT_VERSION {}", env!("CARGO_PKG_VERSION")),
+            format!("MERIBOT_VERSION {}", env!("CARGO_PKG_VERSION")),
         ),
 
         "STATUS" => status_response(started_at),

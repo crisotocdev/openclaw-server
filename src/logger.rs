@@ -3,7 +3,7 @@ use std::fs::{OpenOptions, create_dir_all};
 use std::io::Write;
 
 const LOG_DIR: &str = "logs";
-const LOG_PREFIX: &str = "moltbot";
+const LOG_PREFIX: &str = "meribot";
 
 fn log_path_for_today() -> String {
     let date = Local::now().format("%Y-%m-%d").to_string();
@@ -34,7 +34,7 @@ fn truncate(s: &str, max: usize) -> String {
         }
         out.push(ch);
     }
-    out.push_str("…");
+    out.push('…');
     out
 }
 

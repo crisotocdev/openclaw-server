@@ -1,26 +1,26 @@
 use reqwest::blocking::Client;
 use serde_json::json;
 
-use moltbot_server::token_store;
+use meribot_core::token_store;
 
 fn help() {
     println!(
         r#"Uso:
-  moltbot set-token <TOKEN>     Guarda token (verifica con server)
-  moltbot whoami               Muestra rol del token guardado
-  moltbot cmd <COMANDO>        Ejecuta comando (ej: PING)
-  moltbot logout               Borra token
+  meribot set-token <TOKEN>     Guarda token (verifica con server)
+  meribot whoami               Muestra rol del token guardado
+  meribot cmd <COMANDO>        Ejecuta comando (ej: PING)
+  meribot logout               Borra token
 
 Ejemplos:
-  moltbot set-token admin123
-  moltbot whoami
-  moltbot cmd PING
+  meribot set-token admin123
+  meribot whoami
+  meribot cmd PING
 "#
     );
 }
 
 fn api_base() -> String {
-    std::env::var("MOLTBOT_API").unwrap_or_else(|_| "http://127.0.0.1:8080".to_string())
+    std::env::var("MERIBOT_API").unwrap_or_else(|_| "http://127.0.0.1:8080".to_string())
 }
 
 /// Lee el token guardado o termina el programa con un mensaje claro.
@@ -28,7 +28,7 @@ fn require_token() -> String {
     match token_store::load_token() {
         Ok(Some(t)) => t,
         Ok(None) => {
-            eprintln!("❌ No hay token guardado. Usa: moltbot set-token <TOKEN>");
+            eprintln!("❌ No hay token guardado. Usa: meribot set-token <TOKEN>");
             std::process::exit(1);
         }
         Err(e) => {

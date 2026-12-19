@@ -17,7 +17,7 @@ Instalar Tailscale en notebook
 
 Instalar Tailscale en celular
 
-MOLTBOT_API apuntando a IP Tailscale
+MERIBOT_API apuntando a IP Tailscale
 
 FASE 3 — Jobs
 
