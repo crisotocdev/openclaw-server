@@ -194,3 +194,7 @@ Logout deja un archivo nuevo vacío para impedir que reaparezca la sesión anter
 Login, verify, cmd y la consulta de herramientas registran una línea JSON por operación procesada. El registro incluye timestamp RFC 3339, role, action, result y duration_ms desde el inicio del handler. No incluye cuerpos, IP, argumentos, salidas ni detalles de error. Los comandos desconocidos se agrupan como UNKNOWN_COMMAND. Los rechazos anteriores al handler no pasan por este registro.
 
 El resultado interno marca ERROR al fallar PowerShell aunque el adaptador de compatibilidad conserve ok true en HTTP. Los registros anteriores pueden incluir argumentos y no se reescriben. Los archivos diarios siguen en logs/ y pueden contener líneas del formato anterior.
+
+### Ejecución de SYSINFO en Windows
+
+El selector espera a que termine systeminfo para evitar un error de proceso por cerrar la salida antes de tiempo. Conserva el límite de veinte líneas. La prueba de integración de Windows comprueba la finalización real sin imprimir los datos del equipo.
