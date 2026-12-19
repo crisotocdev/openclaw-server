@@ -1,0 +1,152 @@
+# MeriCore · Contrato HTTP v1
+
+V1 identifica el contrato de MeriPanel. El campo `version` siempre indica la versión del paquete Rust (0.1.0 en los ejemplos). Las rutas originales siguen sin prefijo. Los valores entre < > son marcadores, nunca credenciales reales.
+
+## Transporte y autenticación
+
+El servidor activo usa Axum en `src/main.rs` y `src/app.rs`. El archivo `src/server.rs` contiene un protocolo TCP antiguo que no se compila desde lib.rs ni main.rs. Su llamada a handle_message tiene una firma obsoleta. No forma parte de la API HTTP.
+
+Los POST reciben `Content-Type: application/json`. Los campos indicados son cadenas obligatorias. Serde ignora campos adicionales. El token va en el cuerpo. La cabecera Authorization por sí sola no autentica. Los handlers usan ConnectInfo para la IP. Las respuestas de aplicación son JSON salvo el texto de ping.
+
+El servidor compara el token con MERIBOT_ADMIN_TOKEN y MERIBOT_USER_TOKEN en cada petición. Recorta espacios externos de ambos lados y distingue mayúsculas. Rechaza valores ausentes o en blanco. ADMIN tiene precedencia si coinciden ambos tokens, por lo que deben ser distintos. UNKNOWN identifica un fallo, nunca concede permisos. El cliente conserva y elimina su sesión localmente. No hay renovación, caducidad ni logout HTTP.
+
+## POST /auth/verify
+
+Petición de MeriPanel al iniciar o recuperar una sesión.
+
+```json
+{"token":"<token>"}
+```
+
+HTTP 200 para ADMIN o USER, respectivamente.
+
+```json
+{"ok":true,"role":"ADMIN","response":"TOKEN_OK"}
+```
+```json
+{"ok":true,"role":"USER","response":"TOKEN_OK"}
+```
+
+HTTP 401 para token incorrecto o vacío.
+
+```json
+{"ok":false,"role":"UNKNOWN","response":"UNAUTHORIZED"}
+```
+
+## POST /cmd
+
+```json
+{"token":"<token>","message":"PING"}
+```
+
+HTTP 200 tras autenticar. Los cinco campos son obligatorios. Solo `ok` es booleano. MeriPanel interpreta `response` como texto y vuelve a analizarlo como JSON para HELP y STATUS cuando tienen éxito.
+
+```json
+{"ok":true,"role":"USER","command":"PING","argument":"","response":"PONG"}
+```
+
+HTTP 401 sustituye el comando por AUTH y descarta el argumento.
+
+```json
+{"ok":false,"role":"UNKNOWN","command":"AUTH","argument":"","response":"UNAUTHORIZED"}
+```
+
+HTTP 200 también incluye rechazos de permisos. Comprobar `ok` además del código HTTP.
+
+```json
+{"ok":false,"role":"USER","command":"PS","argument":"GET_TIME","response":"FORBIDDEN"}
+```
+
+### Comandos y permisos
+
+ADMIN hereda USER. El orden de esta tabla coincide con HELP.
+
+| Comando | Rol mínimo | Resultado habitual |
+| --- | --- | --- |
+| PING | USER | PONG |
+| TIME | USER | Fecha y hora en texto |
+| PROCESOS | USER | Hasta diez procesos en texto |
+| WHOAMI | USER | Identidad del usuario del sistema |
+| SYSINFO | USER | Hasta veinte líneas de información del sistema |
+| STATUS | USER | Métricas en JSON serializado |
+| HELP | USER | Dos listas en JSON serializado |
+| VERSION | USER | MERIBOT_VERSION seguido de un espacio y la versión del paquete |
+| NOTA | ADMIN | NOTEPAD_ABIERTO |
+| VSCODE | ADMIN | VSCODE_ABIERTO |
+| CHROME | ADMIN | CHROME_ABIERTO |
+| PS | ADMIN | Texto de una acción permitida |
+
+La apertura indica que se inició un proceso. La interfaz gráfica podría no llegar a mostrarse.
+
+```json
+{"ok":true,"role":"USER","command":"VERSION","argument":"","response":"MERIBOT_VERSION 0.1.0"}
+```
+
+### Argumentos
+
+Se recortan los extremos del mensaje. El ejecutor reconoce el primer espacio en blanco, normaliza el comando a mayúsculas ASCII y recorta el argumento. La respuesta y el log separan por el primer espacio literal y convierten el nombre a mayúsculas Unicode. Así, `ping   ejemplo` conserva dos espacios antes de ejemplo en argument. Con tabulaciones el comando devuelto puede diferir del ejecutado. Evitar datos sensibles en los argumentos porque se registran.
+
+Solo PS interpreta un argumento. Los demás lo ignoran aunque se devuelva en argument. PS admite únicamente GET_TIME, LIST_PROCESSES, WHOAMI y SYSINFO sin distinguir mayúsculas. No acepta scripts libres.
+
+```json
+{"token":"<token-admin>","message":"PS GET_TIME"}
+```
+```json
+{"ok":true,"role":"ADMIN","command":"PS","argument":"GET_TIME","response":"<fecha y hora del sistema>"}
+```
+
+### HELP
+
+Ambos roles reciben los dos grupos completos. admin contiene solo las capacidades adicionales.
+
+```json
+{"ok":true,"role":"USER","command":"HELP","argument":"","response":"{\"user\":[\"PING\",\"TIME\",\"PROCESOS\",\"WHOAMI\",\"SYSINFO\",\"STATUS\",\"HELP\",\"VERSION\"],\"admin\":[\"NOTA\",\"VSCODE\",\"CHROME\",\"PS\"]}"}
+```
+
+### STATUS
+
+Valores dinámicos de ejemplo. El PID corresponde al proceso y os al sistema operativo de compilación. uptime mide el tiempo desde la primera inicialización del router, en HH:MM:SS o Nd HH:MM:SS a partir de un día. CPU es el promedio porcentual de los núcleos. La RAM se expresa en MiB y MeriPanel divide entre 1024 para obtener GiB. Las mediciones de CPU y RAM se reutilizan durante un segundo.
+
+```json
+{"ok":true,"role":"USER","command":"STATUS","argument":"","response":"{\"status\":\"online\",\"version\":\"0.1.0\",\"uptime\":\"1d 02:03:04\",\"os\":\"windows\",\"pid\":1234,\"cpu\":12.5,\"ram_used\":8192.0,\"ram_total\":16384.0}"}
+```
+
+### Errores de ejecución
+
+Con token válido, HTTP 200 y ok false cubren MENSAJE_VACIO, COMANDO_DESCONOCIDO, FORBIDDEN, FALTA_ARGUMENTO_PS, ERROR_INTERNO_CMD, ERROR_SERIALIZACION seguido de detalle y los errores ERROR_NOTEPAD, ERROR_VSCODE o ERROR_CHROME con detalle. FORMATO_INVALIDO es una guarda interna posterior al recorte del mensaje.
+
+Por compatibilidad, PS y los comandos que usan PowerShell devuelven ok true incluso para ACCION_NO_PERMITIDA, ERROR_EJECUCION con detalle, ERROR_DESCONOCIDO o STDERR con detalle. Una salida correcta vacía produce OK.
+
+## Otras rutas originales
+
+- GET /ping responde HTTP 200 y exactamente `PONG` como texto plano.
+- GET /status responde HTTP 200 con información del servicio.
+
+```json
+{"name":"MeriCore","version":"0.1.0","online":true}
+```
+
+GET /help responde HTTP 200 con el listado público original, sin separar permisos.
+
+```json
+{"name":"MeriCore","version":"0.1.0","endpoints":["GET /ping","GET /help","GET /status","POST /login","POST /auth/verify","POST /cmd"],"commands":["PING","TIME","PROCESOS","WHOAMI","SYSINFO","STATUS","HELP","VERSION","NOTA","VSCODE","CHROME","PS <ACCION>"],"format":"POST /cmd JSON: { \"token\": \"...\", \"message\": \"PING\" }"}
+```
+
+POST /login compara literalmente usuario y contraseña, primero ADMIN y después USER. Consulta MERIBOT_{ADMIN,USER}_{USER,PASS} y usa valores predeterminados si faltan. Configurar ambos explícitamente. A diferencia de verify, login comprueba que el token configurado no sea la cadena vacía y lo devuelve sin recortar.
+
+```json
+{"user":"<usuario>","pass":"<contraseña>"}
+```
+
+HTTP 200 devuelve el token configurado y el rol correspondiente (USER o ADMIN). HTTP 401 devuelve un token vacío.
+
+```json
+{"ok":true,"role":"USER","token":"<token>","response":"LOGIN_OK"}
+```
+```json
+{"ok":false,"role":"UNKNOWN","token":"","response":"UNAUTHORIZED"}
+```
+
+## Rechazos HTTP
+
+Axum puede responder antes del handler. No asumir un cuerpo JSON en estos casos. JSON mal formado produce 400, tipo de contenido incompatible 415, campos requeridos ausentes o de tipo incorrecto 422 y cuerpos demasiado grandes 413. Rutas desconocidas producen 404 y métodos no admitidos 405. Si falta la extensión ConnectInfo en los POST que la requieren, la extracción falla con 500.
