@@ -182,3 +182,9 @@ HTTP 401 devuelve el mismo error que verify, sin catálogo.
 ```json
 {"ok":false,"role":"UNKNOWN","response":"UNAUTHORIZED"}
 ```
+
+## Sesión del CLI
+
+El CLI consulta primero `meribot/token.txt` en el directorio de datos del usuario (%APPDATA% en Windows). Solo cuando falta intenta leer el archivo antiguo y publicar una copia independiente sin sobrescribir un destino concurrente. Si el sistema de archivos no permite publicar la copia y el destino sigue ausente, conserva acceso mediante el archivo anterior. Los errores de lectura del destino se propagan.
+
+Logout deja un archivo nuevo vacío para impedir que reaparezca la sesión anterior. Borrar este archivo manualmente puede reactivar la importación. El original permanece intacto y los clientes antiguos pueden seguir usándolo. El cierre local no revoca tokens en el servidor. Los archivos contienen texto sin cifrar. Esta migración no modifica el almacenamiento de MeriPanel.

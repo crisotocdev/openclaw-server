@@ -9,10 +9,10 @@ fn help() {
   meribot set-token <TOKEN>     Guarda token (verifica con server)
   meribot whoami               Muestra rol del token guardado
   meribot cmd <COMANDO>        Ejecuta comando (ej: PING)
-  meribot logout               Borra token
+  meribot logout               Cierra la sesión local
 
 Ejemplos:
-  meribot set-token admin123
+  meribot set-token <TOKEN>
   meribot whoami
   meribot cmd PING
 "#
@@ -151,7 +151,7 @@ fn main() {
             if let Err(e) = token_store::delete_token() {
                 eprintln!("❌ No pude borrar token: {}", e);
             } else {
-                println!("✅ Token borrado");
+                println!("✅ Sesión local cerrada");
             }
         }
 
