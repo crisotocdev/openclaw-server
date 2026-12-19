@@ -162,10 +162,10 @@ Consulta autenticada de solo lectura. Usa el mismo token de verify. No ejecuta c
 HTTP 200 devuelve un objeto con `ok: true`, `role` (USER o ADMIN) y `tools` (array de objetos). USER recibe ocho herramientas y ADMIN doce, en el orden de la tabla de comandos. Ejemplo de un elemento del array para ADMIN.
 
 ```json
-{"id":"shell.powershell","name":"PS","description":"Ejecuta una acción predefinida","min_role":"ADMIN","accepts_argument":true,"sensitive":true,"requires_confirmation":true,"category":"shell"}
+{"id":"shell.powershell","command":"PS","minimumRole":"ADMIN","acceptsArgument":true,"requiresConfirmation":true,"name":"PS","description":"Ejecuta una acción predefinida","min_role":"ADMIN","accepts_argument":true,"sensitive":true,"requires_confirmation":true,"category":"shell"}
 ```
 
-El identificador estable usa categoría y operación separadas por un punto. La categoría coincide con el primer segmento. El campo name conserva el comando de texto de /cmd. Un id no es un alias ejecutable. La descripción es texto para presentar al usuario.
+El identificador estable usa categoría y operación separadas por un punto. La categoría coincide con el primer segmento. Los campos `command` y `name` conservan el comando de texto de /cmd. Para MeriPanel, `minimumRole`, `acceptsArgument` y `requiresConfirmation` exponen los mismos valores que los campos originales `min_role`, `accepts_argument` y `requires_confirmation`. Los alias se calculan desde la misma definición. El servidor obtiene el rol exclusivamente del token, incluso si el cliente envía campos adicionales. Un id no es un alias ejecutable. La descripción es texto para presentar al usuario.
 
 | Categoría | Identificadores en orden | Comandos |
 | --- | --- | --- |

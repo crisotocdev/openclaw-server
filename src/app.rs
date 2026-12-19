@@ -255,6 +255,7 @@ async fn list_tools(
         tools: crate::tools::TOOLS
             .iter()
             .filter(|tool| tool.allows(role))
+            .map(crate::api::ToolView::from)
             .collect(),
     })
     .into_response()

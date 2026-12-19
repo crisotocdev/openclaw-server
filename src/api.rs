@@ -83,5 +83,29 @@ pub struct CommandCatalog {
 pub struct ToolsResponse {
     pub ok: bool,
     pub role: crate::auth::Rol,
-    pub tools: Vec<&'static crate::tools::Tool>,
+    pub tools: Vec<ToolView>,
+}
+
+/// Preserve the first discovery schema while exposing MeriPanel field names.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolView {
+    #[serde(flatten)]
+    definition: &'static crate::tools::Tool,
+    command: &'static str,
+    minimum_role: crate::auth::Rol,
+    accepts_argument: bool,
+    requires_confirmation: bool,
+}
+
+impl From<&'static crate::tools::Tool> for ToolView {
+    fn from(tool: &'static crate::tools::Tool) -> Self {
+        Self {
+            definition: tool,
+            command: tool.name,
+            minimum_role: tool.min_role,
+            accepts_argument: tool.accepts_argument,
+            requires_confirmation: tool.requires_confirmation,
+        }
+    }
 }

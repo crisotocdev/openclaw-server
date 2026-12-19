@@ -277,7 +277,8 @@ async fn tools_match_help_and_filter_by_role() {
             assert_eq!(
                 tool,
                 &json!({
-                    "id":ids[index],"name":name,"description":description,
+                    "id":ids[index],"name":name,"command":name,"description":description,
+                "minimumRole":if admin{"ADMIN"}else{"USER"},"acceptsArgument":ps,"requiresConfirmation":ps,
                     "category":ids[index].split_once('.').unwrap().0,
                     "min_role":if admin{"ADMIN"}else{"USER"},
                     "accepts_argument":ps,"sensitive":ps,"requires_confirmation":ps
