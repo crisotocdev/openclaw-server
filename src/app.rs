@@ -3,6 +3,7 @@ use crate::api::{
     VerifyTokenResponse,
 };
 use crate::error::{self, Failure};
+use crate::logger::Action;
 use axum::http::{Method, header};
 use axum::{
     Json, Router,
@@ -62,16 +63,16 @@ async fn status() -> Json<ServiceStatus> {
 
 async fn verify_token(
     State(config): State<auth::ConfigLookup>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(_addr): ConnectInfo<SocketAddr>,
     Json(payload): Json<TokenRequest>,
 ) -> impl IntoResponse {
-    let ip = addr.ip().to_string();
+    let start = Instant::now();
 
     match auth::resolve_role(config, &payload.token) {
         Some(role) => {
             let role_str = role.as_str();
 
-            logger::log(&ip, role_str, "VERIFY", "", true);
+            logger::record(start, Some(role), Action::Verify, true);
 
             (
                 StatusCode::OK,
@@ -84,7 +85,7 @@ async fn verify_token(
                 .into_response()
         }
         None => {
-            logger::log(&ip, "UNKNOWN", "VERIFY", "", false);
+            logger::record(start, None, Action::Verify, false);
 
             unauthorized()
         }
@@ -93,10 +94,10 @@ async fn verify_token(
 
 async fn login(
     State(config): State<auth::ConfigLookup>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(_addr): ConnectInfo<SocketAddr>,
     Json(payload): Json<LoginRequest>,
 ) -> impl IntoResponse {
-    let ip = addr.ip().to_string();
+    let start = Instant::now();
 
     let env_or = |name: &str, fallback: &str| config(name).unwrap_or_else(|| fallback.to_owned());
     // Credenciales (con defaults)
@@ -111,7 +112,7 @@ async fn login(
 
     // ADMIN
     if payload.user == admin_user && payload.pass == admin_pass && !admin_token.is_empty() {
-        logger::log(&ip, "ADMIN", "LOGIN", "", true);
+        logger::record(start, Some(auth::Rol::Admin), Action::Login, true);
         return (
             StatusCode::OK,
             Json(LoginResponse {
@@ -126,7 +127,7 @@ async fn login(
 
     // USER
     if payload.user == user_user && payload.pass == user_pass && !user_token.is_empty() {
-        logger::log(&ip, "USER", "LOGIN", "", true);
+        logger::record(start, Some(auth::Rol::User), Action::Login, true);
         return (
             StatusCode::OK,
             Json(LoginResponse {
@@ -140,7 +141,7 @@ async fn login(
     }
 
     // FAIL
-    logger::log(&ip, "UNKNOWN", "LOGIN", "", false);
+    logger::record(start, None, Action::Login, false);
     (
         StatusCode::UNAUTHORIZED,
         Json(LoginResponse {
@@ -155,16 +156,16 @@ async fn login(
 
 async fn cmd(
     State(config): State<auth::ConfigLookup>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(_addr): ConnectInfo<SocketAddr>,
     Json(payload): Json<CmdRequest>,
 ) -> impl IntoResponse {
-    let ip = addr.ip().to_string();
+    let start = Instant::now();
 
     // 1) AUTH
     let role = match auth::resolve_role(config, &payload.token) {
         Some(r) => r,
         None => {
-            logger::log(&ip, "UNKNOWN", "AUTH", "", false);
+            logger::record(start, None, Action::Authenticate, false);
 
             let body = Json(CmdResponse {
                 ok: false,
@@ -178,8 +179,9 @@ async fn cmd(
         }
     };
 
-    // 2) Parse para log
+    // Preserve the original response parser independently of dispatch.
     let msg = payload.message.trim();
+    let action = Action::command(msg);
     let mut parts = msg.splitn(2, ' ');
     let command = parts.next().unwrap_or("").to_uppercase();
     let argument = parts.next().unwrap_or("").to_string();
@@ -192,15 +194,10 @@ async fn cmd(
     .await;
 
     let outcome = result.unwrap_or(Err(Failure::InternalError));
+    logger::record(start, Some(role), action, outcome.is_ok());
     let (ok, response) = error::legacy(outcome);
 
-    // 4) Rol en texto
     let role_str = role.as_str();
-
-    // 5) Log real
-    logger::log(&ip, role_str, &command, &argument, ok);
-
-    // 6) Respuesta
     let body = Json(CmdResponse {
         ok,
         role: role_str.to_string(),
@@ -242,10 +239,12 @@ async fn list_tools(
     State(config): State<auth::ConfigLookup>,
     Json(payload): Json<TokenRequest>,
 ) -> impl IntoResponse {
+    let start = Instant::now();
     let Some(role) = auth::resolve_role(config, &payload.token) else {
+        logger::record(start, None, Action::Discover, false);
         return unauthorized();
     };
-    Json(crate::api::ToolsResponse {
+    let body = crate::api::ToolsResponse {
         ok: true,
         role,
         tools: crate::tools::TOOLS
@@ -253,8 +252,9 @@ async fn list_tools(
             .filter(|tool| tool.allows(role))
             .map(crate::api::ToolView::from)
             .collect(),
-    })
-    .into_response()
+    };
+    logger::record(start, Some(role), Action::Discover, true);
+    Json(body).into_response()
 }
 
 fn unauthorized() -> axum::response::Response {

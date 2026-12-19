@@ -23,42 +23,98 @@ fn write_line(line: &str) {
     }
 }
 
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
+use crate::auth::Rol;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Action {
+    Login,
+    Verify,
+    Discover,
+    Authenticate,
+    Command(Option<&'static crate::tools::Tool>),
+    Legacy,
+}
+impl Action {
+    pub(crate) fn command(message: &str) -> Self {
+        let name = message
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        Self::Command(crate::tools::find(&name))
     }
-    let mut out = String::new();
-    for (i, ch) in s.chars().enumerate() {
-        if i >= max {
-            break;
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Login => "LOGIN",
+            Self::Verify => "VERIFY",
+            Self::Discover => "TOOLS",
+            Self::Authenticate => "AUTH",
+            Self::Legacy => "EVENT",
+            Self::Command(Some(tool)) => tool.name,
+            Self::Command(None) => "UNKNOWN_COMMAND",
         }
-        out.push(ch);
     }
-    out.push('…');
-    out
 }
 
-pub fn log(ip: &str, rol: &str, command: &str, argument: &str, ok: bool) {
-    let ts = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-
-    // Evita argumentos gigantes (por ejemplo un PS largo)
-    let arg = truncate(argument, 200);
-
-    let line = format!(
-        "{} | {} | {} | {} | {} | {}\n",
-        ts,
-        ip,
-        rol,
-        command,
-        arg,
-        if ok { "OK" } else { "ERROR" }
-    );
-
-    write_line(&line);
+fn line(role: Option<Rol>, action: Action, ok: bool, elapsed: Duration) -> String {
+    let event = serde_json::json!({
+        "timestamp":Local::now().to_rfc3339(),
+        "role":role.map(Rol::as_str).unwrap_or("UNKNOWN"),
+        "action":action.label(),
+        "result":if ok {"OK"}else{"ERROR"},
+        "duration_ms":elapsed.as_millis() as u64,
+    });
+    format!("{event}\n")
 }
 
-pub fn log_text(text: &str) {
-    let ts = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let line = format!("{} | {}\n", ts, text);
-    write_line(&line);
+pub(crate) fn record(start: Instant, role: Option<Rol>, action: Action, ok: bool) {
+    write_line(&line(role, action, ok, start.elapsed()));
+}
+
+// Keep the old Rust entry points without persisting arbitrary input.
+pub fn log(_ip: &str, role: &str, command: &str, _argument: &str, ok: bool) {
+    let role = match role {
+        "USER" => Some(Rol::User),
+        "ADMIN" => Some(Rol::Admin),
+        _ => None,
+    };
+    write_line(&line(role, Action::command(command), ok, Duration::ZERO));
+}
+
+pub fn log_text(_text: &str) {
+    write_line(&line(None, Action::Legacy, false, Duration::ZERO));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn audit_omits_arguments_and_control_characters() {
+        let entry = line(
+            Some(Rol::Admin),
+            Action::command("ps\tprivate\nFORGED"),
+            false,
+            Duration::from_millis(42),
+        );
+        assert_eq!(entry.lines().count(), 1);
+        let data: serde_json::Value = serde_json::from_str(&entry).unwrap();
+        assert!(chrono::DateTime::parse_from_rfc3339(data["timestamp"].as_str().unwrap()).is_ok());
+        assert_eq!(
+            data,
+            serde_json::json!({"timestamp":data["timestamp"],"role":"ADMIN","action":"PS","result":"ERROR","duration_ms":42})
+        );
+    }
+    #[test]
+    fn unknown_command_is_never_logged_verbatim() {
+        let entry = line(
+            None,
+            Action::command("untrusted-input"),
+            false,
+            Duration::ZERO,
+        );
+        assert!(!entry.to_lowercase().contains("untrusted-input"));
+        assert!(entry.contains("UNKNOWN_COMMAND"));
+    }
 }

@@ -54,7 +54,6 @@ async fn verify(Json(payload): Json<TokenRequest>) -> impl IntoResponse {
     let token = payload.token.trim();
 
     println!("VERIFY: entro a verify_token");
-    println!("VERIFY: token len={}", token.len());
     println!("VERIFY: llamando auth::rol()");
 
     match auth::rol(token) {

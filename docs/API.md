@@ -6,7 +6,7 @@ V1 identifica el contrato de MeriPanel. El campo `version` siempre indica la ver
 
 El servidor activo usa Axum en `src/main.rs` y `src/app.rs`. El archivo `src/server.rs` contiene un protocolo TCP antiguo que no se compila desde lib.rs ni main.rs. Su llamada a handle_message tiene una firma obsoleta. No forma parte de la API HTTP.
 
-Los POST reciben `Content-Type: application/json`. Los campos indicados son cadenas obligatorias. Serde ignora campos adicionales. El token va en el cuerpo. La cabecera Authorization por sí sola no autentica. Los handlers usan ConnectInfo para la IP. Las respuestas de aplicación son JSON salvo el texto de ping.
+Los POST reciben `Content-Type: application/json`. Los campos indicados son cadenas obligatorias. Serde ignora campos adicionales. El token va en el cuerpo. La cabecera Authorization por sí sola no autentica. Login, verify y cmd requieren la extensión ConnectInfo. Las respuestas de aplicación son JSON salvo el texto de ping.
 
 El servidor compara el token con MERIBOT_ADMIN_TOKEN y MERIBOT_USER_TOKEN en cada petición. Recorta espacios externos de ambos lados y distingue mayúsculas. Rechaza valores ausentes o en blanco. ADMIN tiene precedencia si coinciden ambos tokens, por lo que deben ser distintos. UNKNOWN identifica un fallo, nunca concede permisos. El cliente conserva y elimina su sesión localmente. No hay renovación, caducidad ni logout HTTP.
 
@@ -84,7 +84,7 @@ La apertura indica que se inició un proceso. La interfaz gráfica podría no ll
 
 ### Argumentos
 
-Se recortan los extremos del mensaje. El ejecutor reconoce el primer espacio en blanco, normaliza el comando a mayúsculas ASCII y recorta el argumento. La respuesta y el log separan por el primer espacio literal y convierten el nombre a mayúsculas Unicode. Así, `ping   ejemplo` conserva dos espacios antes de ejemplo en argument. Con tabulaciones el comando devuelto puede diferir del ejecutado. Evitar datos sensibles en los argumentos porque se registran.
+Se recortan los extremos del mensaje. El ejecutor reconoce el primer espacio en blanco, normaliza el comando a mayúsculas ASCII y recorta el argumento. La respuesta separa por el primer espacio literal y convierte el nombre a mayúsculas Unicode. Así, `ping   ejemplo` conserva dos espacios antes de ejemplo en argument. Con tabulaciones el comando devuelto puede diferir del ejecutado. Evitar datos sensibles en los argumentos porque la respuesta los repite.
 
 Solo PS interpreta un argumento. Los demás lo ignoran aunque se devuelva en argument. PS admite únicamente GET_TIME, LIST_PROCESSES, WHOAMI y SYSINFO sin distinguir mayúsculas. No acepta scripts libres.
 
@@ -188,3 +188,9 @@ HTTP 401 devuelve el mismo error que verify, sin catálogo.
 El CLI consulta primero `meribot/token.txt` en el directorio de datos del usuario (%APPDATA% en Windows). Solo cuando falta intenta leer el archivo antiguo y publicar una copia independiente sin sobrescribir un destino concurrente. Si el sistema de archivos no permite publicar la copia y el destino sigue ausente, conserva acceso mediante el archivo anterior. Los errores de lectura del destino se propagan.
 
 Logout deja un archivo nuevo vacío para impedir que reaparezca la sesión anterior. Borrar este archivo manualmente puede reactivar la importación. El original permanece intacto y los clientes antiguos pueden seguir usándolo. El cierre local no revoca tokens en el servidor. Los archivos contienen texto sin cifrar. Esta migración no modifica el almacenamiento de MeriPanel.
+
+## Registro de operaciones
+
+Login, verify, cmd y la consulta de herramientas registran una línea JSON por operación procesada. El registro incluye timestamp RFC 3339, role, action, result y duration_ms desde el inicio del handler. No incluye cuerpos, IP, argumentos, salidas ni detalles de error. Los comandos desconocidos se agrupan como UNKNOWN_COMMAND. Los rechazos anteriores al handler no pasan por este registro.
+
+El resultado interno marca ERROR al fallar PowerShell aunque el adaptador de compatibilidad conserve ok true en HTTP. Los registros anteriores pueden incluir argumentos y no se reescriben. Los archivos diarios siguen en logs/ y pueden contener líneas del formato anterior.

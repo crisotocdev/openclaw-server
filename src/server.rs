@@ -65,7 +65,6 @@ pub fn start() {
                     continue;
                 }
 
-                println!("📱 ({:?}) Mensaje recibido: {}", role, mensaje);
 
                 // 6) Manejo de comandos (en 4E usaremos el role para permisos)
                 let (ok, respuesta) = commands::handle_message(mensaje);
