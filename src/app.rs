@@ -1,3 +1,7 @@
+use crate::api::{
+    CmdRequest, CmdResponse, LoginRequest, LoginResponse, ServiceHelp, ServiceStatus, TokenRequest,
+    VerifyTokenResponse,
+};
 use axum::http::{Method, header};
 use axum::{
     Json, Router,
@@ -6,7 +10,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
-use serde::{Deserialize, Serialize};
+
 use std::net::SocketAddr;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -40,64 +44,23 @@ async fn ping() -> &'static str {
     "PONG"
 }
 
-#[derive(Serialize)]
-struct StatusResponse {
-    name: &'static str,
-    version: &'static str,
-    online: bool,
-}
-
-async fn status() -> Json<StatusResponse> {
-    Json(StatusResponse {
+async fn status() -> Json<ServiceStatus> {
+    Json(ServiceStatus {
         name: "MeriCore",
         version: env!("CARGO_PKG_VERSION"),
         online: true,
     })
 }
 
-#[derive(Deserialize)]
-struct LoginRequest {
-    user: String,
-    pass: String,
-}
-
-#[derive(Serialize)]
-struct LoginResponse {
-    ok: bool,
-    role: String,
-    token: String,
-    response: String,
-}
-
-#[derive(Deserialize)]
-struct VerifyTokenRequest {
-    token: String,
-}
-
-#[derive(Serialize)]
-struct VerifyTokenResponse {
-    ok: bool,
-    role: String,
-    response: String,
-}
-
 async fn verify_token(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    Json(payload): Json<VerifyTokenRequest>,
+    Json(payload): Json<TokenRequest>,
 ) -> impl IntoResponse {
-    println!("VERIFY: entro a verify_token");
-    println!("VERIFY: token len={}", payload.token.len());
-
     let ip = addr.ip().to_string();
-
-    println!("VERIFY: llamando auth::rol()");
 
     match auth::rol(&payload.token) {
         Some(role) => {
-            let role_str = match role {
-                auth::Rol::Admin => "ADMIN",
-                auth::Rol::User => "USER",
-            };
+            let role_str = role.as_str();
 
             logger::log(&ip, role_str, "VERIFY", "", true);
 
@@ -191,21 +154,6 @@ async fn login(
         .into_response()
 }
 
-#[derive(Deserialize)]
-struct CmdRequest {
-    token: String,
-    message: String,
-}
-
-#[derive(Serialize)]
-struct CmdResponse {
-    ok: bool,
-    role: String,
-    command: String,
-    argument: String,
-    response: String,
-}
-
 async fn cmd(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Json(payload): Json<CmdRequest>,
@@ -252,10 +200,7 @@ async fn cmd(
     };
 
     // 4) Rol en texto
-    let role_str = match role {
-        auth::Rol::Admin => "ADMIN",
-        auth::Rol::User => "USER",
-    };
+    let role_str = role.as_str();
 
     // 5) Log real
     logger::log(&ip, role_str, &command, &argument, ok);
@@ -272,17 +217,8 @@ async fn cmd(
     (StatusCode::OK, body).into_response()
 }
 
-#[derive(Serialize)]
-struct HelpResponse {
-    name: &'static str,
-    version: &'static str,
-    endpoints: Vec<&'static str>,
-    commands: Vec<&'static str>,
-    format: &'static str,
-}
-
-async fn help() -> Json<HelpResponse> {
-    Json(HelpResponse {
+async fn help() -> Json<ServiceHelp> {
+    Json(ServiceHelp {
         name: "MeriCore",
         version: env!("CARGO_PKG_VERSION"),
         endpoints: vec![

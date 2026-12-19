@@ -97,3 +97,12 @@ pub fn rol(token: &str) -> Option<Rol> {
 
     None
 }
+
+impl Rol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Admin => "ADMIN",
+            Self::User => "USER",
+        }
+    }
+}

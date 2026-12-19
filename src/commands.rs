@@ -1,3 +1,4 @@
+use crate::api::{CommandCatalog, SystemStatus};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::thread;
@@ -8,27 +9,6 @@ use crate::powershell;
 
 use serde::Serialize;
 use sysinfo::System;
-
-#[derive(Serialize)]
-struct StatusResponse {
-    status: String,
-    version: String,
-    uptime: String,
-    os: String,
-    pid: u32,
-    cpu: f32,
-
-    // Estos valores se envían en MiB.
-    // El frontend actualmente los divide entre 1024 para mostrarlos en GiB.
-    ram_used: f64,
-    ram_total: f64,
-}
-
-#[derive(Serialize)]
-struct HelpResponse {
-    user: Vec<&'static str>,
-    admin: Vec<&'static str>,
-}
 
 fn format_uptime(started_at: Instant) -> String {
     let total_seconds = started_at.elapsed().as_secs();
@@ -81,7 +61,7 @@ fn status_response(started_at: Instant) -> (bool, String) {
     let ram_total = system.total_memory() as f64 / 1024.0 / 1024.0;
     drop(guard);
 
-    let response = StatusResponse {
+    let response = SystemStatus {
         status: "online".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         uptime: format_uptime(started_at),
@@ -101,7 +81,7 @@ fn status_response(started_at: Instant) -> (bool, String) {
 }
 
 fn help_response() -> (bool, String) {
-    let response = HelpResponse {
+    let response = CommandCatalog {
         user: vec![
             "PING", "TIME", "PROCESOS", "WHOAMI", "SYSINFO", "STATUS", "HELP", "VERSION",
         ],
