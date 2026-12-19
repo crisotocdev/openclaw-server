@@ -1,4 +1,5 @@
 use crate::api::{CommandCatalog, SystemStatus};
+use crate::error::{self, Failure, Outcome};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::thread;
@@ -29,14 +30,14 @@ fn format_uptime(started_at: Instant) -> String {
     result
 }
 
-fn serialize_response<T: Serialize>(value: &T) -> (bool, String) {
+fn serialize_response<T: Serialize>(value: &T) -> Outcome {
     match serde_json::to_string(value) {
-        Ok(json) => (true, json),
-        Err(error) => (false, format!("ERROR_SERIALIZACION: {error}")),
+        Ok(json) => Ok(json),
+        Err(error) => Err(Failure::Serialization(error.to_string())),
     }
 }
 
-fn status_response(started_at: Instant) -> (bool, String) {
+fn status_response(started_at: Instant) -> Outcome {
     static METRICS: OnceLock<Mutex<(System, Instant)>> = OnceLock::new();
     let metrics = METRICS.get_or_init(|| {
         let mut system = System::new();
@@ -80,7 +81,7 @@ fn status_response(started_at: Instant) -> (bool, String) {
     serialize_response(&response)
 }
 
-fn help_response() -> (bool, String) {
+fn help_response() -> Outcome {
     let response = CommandCatalog {
         user: tools::commands_for(Rol::User),
         admin: tools::commands_for(Rol::Admin),
@@ -90,19 +91,22 @@ fn help_response() -> (bool, String) {
 }
 
 pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, String) {
-    dispatch(role, message, started_at, powershell::ejecutar)
+    error::legacy(execute_command(role, message, started_at))
+}
+pub(crate) fn execute_command(role: Rol, message: &str, started_at: Instant) -> Outcome {
+    dispatch(role, message, started_at, powershell::run)
 }
 
 fn dispatch(
     role: Rol,
     message: &str,
     started_at: Instant,
-    execute: impl FnOnce(&str) -> String,
-) -> (bool, String) {
+    execute: impl FnOnce(&str) -> Outcome,
+) -> Outcome {
     let message = message.trim();
 
     if message.is_empty() {
-        return (false, "MENSAJE_VACIO".to_string());
+        return Err(Failure::InvalidArgument("MENSAJE_VACIO"));
     }
 
     /*
@@ -120,34 +124,31 @@ fn dispatch(
     let argument = message[command_end..].trim();
 
     if command.is_empty() {
-        return (false, "FORMATO_INVALIDO".to_string());
+        return Err(Failure::InvalidArgument("FORMATO_INVALIDO"));
     }
 
     let Some(tool) = tools::find(&command) else {
-        return (false, "COMANDO_DESCONOCIDO".to_string());
+        return Err(Failure::UnknownCommand);
     };
     if !tool.allows(role) {
-        return (false, "FORBIDDEN".to_string());
+        return Err(Failure::Forbidden);
     }
 
     match tool.name {
         // =========================
         // USER + ADMIN
         // =========================
-        "PING" => (true, "PONG".to_string()),
+        "PING" => Ok("PONG".to_string()),
 
-        "TIME" => (true, execute("GET_TIME")),
+        "TIME" => execute("GET_TIME"),
 
-        "PROCESOS" => (true, execute("LIST_PROCESSES")),
+        "PROCESOS" => execute("LIST_PROCESSES"),
 
-        "WHOAMI" => (true, execute("WHOAMI")),
+        "WHOAMI" => execute("WHOAMI"),
 
-        "SYSINFO" => (true, execute("SYSINFO")),
+        "SYSINFO" => execute("SYSINFO"),
 
-        "VERSION" => (
-            true,
-            format!("MERIBOT_VERSION {}", env!("CARGO_PKG_VERSION")),
-        ),
+        "VERSION" => Ok(format!("MERIBOT_VERSION {}", env!("CARGO_PKG_VERSION"))),
 
         "STATUS" => status_response(started_at),
 
@@ -157,8 +158,8 @@ fn dispatch(
         // ADMIN ONLY
         // =========================
         "NOTA" => match Command::new("notepad.exe").spawn() {
-            Ok(_) => (true, "NOTEPAD_ABIERTO".to_string()),
-            Err(error) => (false, format!("ERROR_NOTEPAD: {error}")),
+            Ok(_) => Ok("NOTEPAD_ABIERTO".to_string()),
+            Err(error) => Err(Failure::ExecutionFailed(format!("ERROR_NOTEPAD: {error}"))),
         },
 
         "VSCODE" => {
@@ -167,7 +168,7 @@ fn dispatch(
              * disponible en el PATH.
              */
             if Command::new("cmd").args(["/C", "code"]).spawn().is_ok() {
-                return (true, "VSCODE_ABIERTO".to_string());
+                return Ok("VSCODE_ABIERTO".to_string());
             }
 
             /*
@@ -176,7 +177,7 @@ fn dispatch(
             let program_files_path = r"C:\Program Files\Microsoft VS Code\Code.exe";
 
             if Command::new(program_files_path).spawn().is_ok() {
-                return (true, "VSCODE_ABIERTO".to_string());
+                return Ok("VSCODE_ABIERTO".to_string());
             }
 
             /*
@@ -189,11 +190,13 @@ fn dispatch(
                     .join("Code.exe");
 
                 if Command::new(user_path).spawn().is_ok() {
-                    return (true, "VSCODE_ABIERTO".to_string());
+                    return Ok("VSCODE_ABIERTO".to_string());
                 }
             }
 
-            (false, "ERROR_VSCODE: no se encontró Code.exe".to_string())
+            Err(Failure::ExecutionFailed(
+                "ERROR_VSCODE: no se encontró Code.exe".to_string(),
+            ))
         }
 
         "CHROME" => {
@@ -204,7 +207,7 @@ fn dispatch(
 
             for path in paths {
                 if Command::new(path).spawn().is_ok() {
-                    return (true, "CHROME_ABIERTO".to_string());
+                    return Ok("CHROME_ABIERTO".to_string());
                 }
             }
 
@@ -216,25 +219,27 @@ fn dispatch(
                     .join("chrome.exe");
 
                 if Command::new(user_path).spawn().is_ok() {
-                    return (true, "CHROME_ABIERTO".to_string());
+                    return Ok("CHROME_ABIERTO".to_string());
                 }
             }
 
-            (false, "ERROR_CHROME: no se encontró chrome.exe".to_string())
+            Err(Failure::ExecutionFailed(
+                "ERROR_CHROME: no se encontró chrome.exe".to_string(),
+            ))
         }
 
         "PS" => {
             if argument.is_empty() {
-                return (false, "FALTA_ARGUMENTO_PS".to_string());
+                return Err(Failure::InvalidArgument("FALTA_ARGUMENTO_PS"));
             }
 
-            (true, execute(argument))
+            execute(argument)
         }
 
         // =========================
         // UNKNOWN
         // =========================
-        _ => (false, "COMANDO_DESCONOCIDO".to_string()),
+        _ => Err(Failure::UnknownCommand),
     }
 }
 
@@ -250,10 +255,10 @@ mod tests {
                 Instant::now(),
                 |requested| {
                     assert_eq!(requested, action);
-                    "sample output".to_owned()
+                    Ok("sample output".to_owned())
                 },
             );
-            assert_eq!(result, (true, "sample output".to_owned()));
+            assert_eq!(result, Ok("sample output".to_owned()));
         }
     }
     #[test]
@@ -277,10 +282,10 @@ mod tests {
         let result = dispatch(Rol::User, "PS WHOAMI", Instant::now(), |_| {
             panic!("forbidden execution")
         });
-        assert_eq!(result, (false, "FORBIDDEN".into()));
+        assert_eq!(result, Err(Failure::Forbidden));
         let result = dispatch(Rol::Admin, "PS   WHOAMI ", Instant::now(), |action| {
-            action.to_string()
+            Ok(action.to_string())
         });
-        assert_eq!(result, (true, "WHOAMI".into()));
+        assert_eq!(result, Ok("WHOAMI".into()));
     }
 }

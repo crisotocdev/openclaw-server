@@ -2,6 +2,7 @@ use crate::api::{
     CmdRequest, CmdResponse, LoginRequest, LoginResponse, ServiceHelp, ServiceStatus, TokenRequest,
     VerifyTokenResponse,
 };
+use crate::error::{self, Failure};
 use axum::http::{Method, header};
 use axum::{
     Json, Router,
@@ -146,7 +147,7 @@ async fn login(
             ok: false,
             role: "UNKNOWN".to_string(),
             token: "".to_string(),
-            response: "UNAUTHORIZED".to_string(),
+            response: Failure::Unauthorized.message(),
         }),
     )
         .into_response()
@@ -170,7 +171,7 @@ async fn cmd(
                 role: "UNKNOWN".to_string(),
                 command: "AUTH".to_string(),
                 argument: "".to_string(),
-                response: "UNAUTHORIZED".to_string(),
+                response: Failure::Unauthorized.message(),
             });
 
             return (StatusCode::UNAUTHORIZED, body).into_response();
@@ -186,17 +187,12 @@ async fn cmd(
     // 3) Ejecutar comando (sin token embebido)
     let started_at = *STARTED_AT.get_or_init(Instant::now);
     let result = tokio::task::spawn_blocking(move || {
-        commands::handle_message(role, &payload.message, started_at)
+        commands::execute_command(role, &payload.message, started_at)
     })
     .await;
 
-    let (ok, response) = match result {
-        Ok((ok, resp)) => (ok, resp),
-        Err(_) => {
-            logger::log_text("PANIC /cmd");
-            (false, "ERROR_INTERNO_CMD".to_string())
-        }
-    };
+    let outcome = result.unwrap_or(Err(Failure::InternalError));
+    let (ok, response) = error::legacy(outcome);
 
     // 4) Rol en texto
     let role_str = role.as_str();
@@ -267,7 +263,7 @@ fn unauthorized() -> axum::response::Response {
         Json(VerifyTokenResponse {
             ok: false,
             role: "UNKNOWN".to_string(),
-            response: "UNAUTHORIZED".to_string(),
+            response: Failure::Unauthorized.message(),
         }),
     )
         .into_response()
