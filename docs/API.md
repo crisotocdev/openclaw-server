@@ -150,3 +150,35 @@ HTTP 200 devuelve el token configurado y el rol correspondiente (USER o ADMIN). 
 ## Rechazos HTTP
 
 Axum puede responder antes del handler. No asumir un cuerpo JSON en estos casos. JSON mal formado produce 400, tipo de contenido incompatible 415, campos requeridos ausentes o de tipo incorrecto 422 y cuerpos demasiado grandes 413. Rutas desconocidas producen 404 y métodos no admitidos 405. Si falta la extensión ConnectInfo en los POST que la requieren, la extracción falla con 500.
+
+## POST /api/v1/tools
+
+Consulta autenticada de solo lectura. Usa el mismo token de verify. No ejecuta comandos. Se mantiene la lista histórica de seis rutas en GET /help para clientes existentes.
+
+```json
+{"token":"<token>"}
+```
+
+HTTP 200 devuelve un objeto con `ok: true`, `role` (USER o ADMIN) y `tools` (array de objetos). USER recibe ocho herramientas y ADMIN doce, en el orden de la tabla de comandos. Ejemplo de un elemento del array para ADMIN.
+
+```json
+{"id":"shell.powershell","name":"PS","description":"Ejecuta una acción predefinida","min_role":"ADMIN","accepts_argument":true,"sensitive":true,"requires_confirmation":true,"category":"shell"}
+```
+
+El identificador estable usa categoría y operación separadas por un punto. La categoría coincide con el primer segmento. El campo name conserva el comando de texto de /cmd. Un id no es un alias ejecutable. La descripción es texto para presentar al usuario.
+
+| Categoría | Identificadores en orden | Comandos |
+| --- | --- | --- |
+| system | system.ping, system.time, system.processes, system.identity, system.info, system.status | PING, TIME, PROCESOS, WHOAMI, SYSINFO, STATUS |
+| core | core.help, core.version | HELP, VERSION |
+| notes | notes.open | NOTA |
+| app | app.vscode, app.chrome | VSCODE, CHROME |
+| shell | shell.powershell | PS |
+
+Solo PS declara los tres indicadores booleanos en true. La marca requires_confirmation sirve para que un cliente solicite confirmación antes de usar esa herramienta. El servidor todavía no exige un segundo paso en /cmd. La lista cerrada de acciones y la autorización ADMIN siguen vigentes.
+
+HTTP 401 devuelve el mismo error que verify, sin catálogo.
+
+```json
+{"ok":false,"role":"UNKNOWN","response":"UNAUTHORIZED"}
+```

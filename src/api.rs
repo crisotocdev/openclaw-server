@@ -78,3 +78,10 @@ pub struct CommandCatalog {
     pub user: Vec<&'static str>,
     pub admin: Vec<&'static str>,
 }
+
+#[derive(Serialize)]
+pub struct ToolsResponse {
+    pub ok: bool,
+    pub role: crate::auth::Rol,
+    pub tools: Vec<&'static crate::tools::Tool>,
+}

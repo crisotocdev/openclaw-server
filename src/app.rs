@@ -40,6 +40,7 @@ pub fn router_with_config(config: auth::ConfigLookup) -> Router {
         .route("/login", post(login))
         .route("/auth/verify", post(verify_token))
         .route("/cmd", post(cmd))
+        .route("/api/v1/tools", post(list_tools))
         .layer(cors)
         .with_state(config)
 }
@@ -84,15 +85,7 @@ async fn verify_token(
         None => {
             logger::log(&ip, "UNKNOWN", "VERIFY", "", false);
 
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(VerifyTokenResponse {
-                    ok: false,
-                    role: "UNKNOWN".to_string(),
-                    response: "UNAUTHORIZED".to_string(),
-                }),
-            )
-                .into_response()
+            unauthorized()
         }
     }
 }
@@ -235,20 +228,46 @@ async fn help() -> Json<ServiceHelp> {
             "POST /auth/verify",
             "POST /cmd",
         ],
-        commands: vec![
-            "PING",
-            "TIME",
-            "PROCESOS",
-            "WHOAMI",
-            "SYSINFO",
-            "STATUS",
-            "HELP",
-            "VERSION",
-            "NOTA",
-            "VSCODE",
-            "CHROME",
-            "PS <ACCION>",
-        ],
+        commands: crate::tools::TOOLS
+            .iter()
+            .map(|tool| {
+                if tool.name == "PS" {
+                    "PS <ACCION>"
+                } else {
+                    tool.name
+                }
+            })
+            .collect(),
         format: r#"POST /cmd JSON: { "token": "...", "message": "PING" }"#,
     })
+}
+
+async fn list_tools(
+    State(config): State<auth::ConfigLookup>,
+    Json(payload): Json<TokenRequest>,
+) -> impl IntoResponse {
+    let Some(role) = auth::resolve_role(config, &payload.token) else {
+        return unauthorized();
+    };
+    Json(crate::api::ToolsResponse {
+        ok: true,
+        role,
+        tools: crate::tools::TOOLS
+            .iter()
+            .filter(|tool| tool.allows(role))
+            .collect(),
+    })
+    .into_response()
+}
+
+fn unauthorized() -> axum::response::Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(VerifyTokenResponse {
+            ok: false,
+            role: "UNKNOWN".to_string(),
+            response: "UNAUTHORIZED".to_string(),
+        }),
+    )
+        .into_response()
 }

@@ -226,3 +226,71 @@ async fn malformed_requests_are_rejected() {
     request("/cmd", None, "", 405).await;
     request("/missing", None, "", 404).await;
 }
+
+#[tokio::test]
+async fn tools_reject_invalid_credentials() {
+    for invalid in ["", " ", "unknown"] {
+        assert_eq!(
+            post("/api/v1/tools", json!({"token":invalid}), 401).await,
+            json!({"ok":false,"role":"UNKNOWN","response":"UNAUTHORIZED"})
+        );
+    }
+    request("/api/v1/tools", Some("{}".into()), "application/json", 422).await;
+    request("/api/v1/tools", None, "", 405).await;
+}
+
+#[tokio::test]
+async fn tools_match_help_and_filter_by_role() {
+    let ids = [
+        "system.ping",
+        "system.time",
+        "system.processes",
+        "system.identity",
+        "system.info",
+        "system.status",
+        "core.help",
+        "core.version",
+        "notes.open",
+        "app.vscode",
+        "app.chrome",
+        "shell.powershell",
+    ];
+    for (role, count) in [("USER", 8), ("ADMIN", 12)] {
+        let result = post("/api/v1/tools", json!({"token":token(role)}), 200).await;
+        assert_eq!(result.as_object().unwrap().len(), 3);
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["role"], role);
+        let tools = result["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), count);
+        let catalog: Value =
+            serde_json::from_str(cmd(role, "HELP").await["response"].as_str().unwrap()).unwrap();
+        for (index, tool) in tools.iter().enumerate() {
+            let admin = index >= 8;
+            let ps = ids[index] == "shell.powershell";
+            let description = tool["description"].as_str().unwrap();
+            assert!(!description.trim().is_empty());
+            let name = if admin {
+                &catalog["admin"][index - 8]
+            } else {
+                &catalog["user"][index]
+            };
+            assert_eq!(
+                tool,
+                &json!({
+                    "id":ids[index],"name":name,"description":description,
+                    "category":ids[index].split_once('.').unwrap().0,
+                    "min_role":if admin{"ADMIN"}else{"USER"},
+                    "accepts_argument":ps,"sensitive":ps,"requires_confirmation":ps
+                })
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn tool_ids_do_not_enable_execution() {
+    assert_eq!(
+        cmd("ADMIN", "shell.powershell invalid").await["response"],
+        "COMANDO_DESCONOCIDO"
+    );
+}
