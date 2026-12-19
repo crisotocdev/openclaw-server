@@ -90,6 +90,15 @@ fn help_response() -> (bool, String) {
 }
 
 pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, String) {
+    dispatch(role, message, started_at, powershell::ejecutar)
+}
+
+fn dispatch(
+    role: Rol,
+    message: &str,
+    started_at: Instant,
+    execute: impl FnOnce(&str) -> String,
+) -> (bool, String) {
     let message = message.trim();
 
     if message.is_empty() {
@@ -127,13 +136,13 @@ pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, S
         // =========================
         "PING" => (true, "PONG".to_string()),
 
-        "TIME" => (true, powershell::ejecutar("GET_TIME")),
+        "TIME" => (true, execute("GET_TIME")),
 
-        "PROCESOS" => (true, powershell::ejecutar("LIST_PROCESSES")),
+        "PROCESOS" => (true, execute("LIST_PROCESSES")),
 
-        "WHOAMI" => (true, powershell::ejecutar("WHOAMI")),
+        "WHOAMI" => (true, execute("WHOAMI")),
 
-        "SYSINFO" => (true, powershell::ejecutar("SYSINFO")),
+        "SYSINFO" => (true, execute("SYSINFO")),
 
         "VERSION" => (
             true,
@@ -219,12 +228,59 @@ pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, S
                 return (false, "FALTA_ARGUMENTO_PS".to_string());
             }
 
-            (true, powershell::ejecutar(argument))
+            (true, execute(argument))
         }
 
         // =========================
         // UNKNOWN
         // =========================
         _ => (false, "COMANDO_DESCONOCIDO".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_mapping(command: &str, action: &str) {
+        for role in [Rol::User, Rol::Admin] {
+            let result = dispatch(
+                role,
+                &format!("{command} ignored"),
+                Instant::now(),
+                |requested| {
+                    assert_eq!(requested, action);
+                    "sample output".to_owned()
+                },
+            );
+            assert_eq!(result, (true, "sample output".to_owned()));
+        }
+    }
+    #[test]
+    fn time() {
+        check_mapping("TIME", "GET_TIME");
+    }
+    #[test]
+    fn whoami() {
+        check_mapping("WHOAMI", "WHOAMI");
+    }
+    #[test]
+    fn sysinfo() {
+        check_mapping("SYSINFO", "SYSINFO");
+    }
+    #[test]
+    fn procesos() {
+        check_mapping("PROCESOS", "LIST_PROCESSES");
+    }
+    #[test]
+    fn ps_checks_role_before_calling_executor() {
+        let result = dispatch(Rol::User, "PS WHOAMI", Instant::now(), |_| {
+            panic!("forbidden execution")
+        });
+        assert_eq!(result, (false, "FORBIDDEN".into()));
+        let result = dispatch(Rol::Admin, "PS   WHOAMI ", Instant::now(), |action| {
+            action.to_string()
+        });
+        assert_eq!(result, (true, "WHOAMI".into()));
     }
 }

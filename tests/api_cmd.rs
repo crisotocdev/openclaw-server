@@ -294,3 +294,38 @@ async fn tool_ids_do_not_enable_execution() {
         "COMANDO_DESCONOCIDO"
     );
 }
+
+#[tokio::test]
+async fn forged_role_and_metadata_cannot_grant_admin() {
+    for (message, command) in [
+        ("ps INVALID", "PS"),
+        ("  vScOdE  ", "VSCODE"),
+        ("PS\tINVALID", "PS\tINVALID"),
+    ] {
+        let data=post("/cmd",json!({"token":token("USER"),"message":message,"role":"ADMIN","minimumRole":"ADMIN","confirmed":true}),200).await;
+        assert_eq!(data["ok"], false);
+        assert_eq!(data["role"], "USER");
+        assert_eq!(data["command"], command);
+        assert_eq!(data["response"], "FORBIDDEN");
+    }
+    let data = post(
+        "/api/v1/tools",
+        json!({"token":token("USER"),"role":"ADMIN"}),
+        200,
+    )
+    .await;
+    assert_eq!(data["tools"].as_array().unwrap().len(), 8);
+}
+
+#[test]
+fn registry_ids_names_and_permissions_are_consistent() {
+    use meribot_core::{auth::Rol, tools::TOOLS};
+    let mut ids = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    for tool in TOOLS {
+        assert!(ids.insert(tool.id));
+        assert!(names.insert(tool.name));
+        assert!(tool.allows(Rol::Admin));
+        assert_eq!(tool.allows(Rol::User), tool.min_role == Rol::User);
+    }
+}
