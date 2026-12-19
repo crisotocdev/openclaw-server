@@ -3,7 +3,8 @@ use std::env;
 const ADMIN_TOKEN_ENV: &str = "MERIBOT_ADMIN_TOKEN";
 const USER_TOKEN_ENV: &str = "MERIBOT_USER_TOKEN";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum Rol {
     User,
     Admin,

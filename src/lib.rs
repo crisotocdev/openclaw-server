@@ -5,3 +5,4 @@ pub mod commands;
 pub mod logger;
 pub mod powershell;
 pub mod token_store;
+pub mod tools;

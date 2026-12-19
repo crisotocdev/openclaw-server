@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::auth::Rol;
-use crate::powershell;
+use crate::{powershell, tools};
 
 use serde::Serialize;
 use sysinfo::System;
@@ -82,10 +82,8 @@ fn status_response(started_at: Instant) -> (bool, String) {
 
 fn help_response() -> (bool, String) {
     let response = CommandCatalog {
-        user: vec![
-            "PING", "TIME", "PROCESOS", "WHOAMI", "SYSINFO", "STATUS", "HELP", "VERSION",
-        ],
-        admin: vec!["NOTA", "VSCODE", "CHROME", "PS"],
+        user: tools::commands_for(Rol::User),
+        admin: tools::commands_for(Rol::Admin),
     };
 
     serialize_response(&response)
@@ -116,7 +114,14 @@ pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, S
         return (false, "FORMATO_INVALIDO".to_string());
     }
 
-    match command.as_str() {
+    let Some(tool) = tools::find(&command) else {
+        return (false, "COMANDO_DESCONOCIDO".to_string());
+    };
+    if !tool.allows(role) {
+        return (false, "FORBIDDEN".to_string());
+    }
+
+    match tool.name {
         // =========================
         // USER + ADMIN
         // =========================
@@ -142,22 +147,12 @@ pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, S
         // =========================
         // ADMIN ONLY
         // =========================
-        "NOTA" => {
-            if role != Rol::Admin {
-                return (false, "FORBIDDEN".to_string());
-            }
-
-            match Command::new("notepad.exe").spawn() {
-                Ok(_) => (true, "NOTEPAD_ABIERTO".to_string()),
-                Err(error) => (false, format!("ERROR_NOTEPAD: {error}")),
-            }
-        }
+        "NOTA" => match Command::new("notepad.exe").spawn() {
+            Ok(_) => (true, "NOTEPAD_ABIERTO".to_string()),
+            Err(error) => (false, format!("ERROR_NOTEPAD: {error}")),
+        },
 
         "VSCODE" => {
-            if role != Rol::Admin {
-                return (false, "FORBIDDEN".to_string());
-            }
-
             /*
              * Primero intentamos ejecutar el comando `code`
              * disponible en el PATH.
@@ -193,10 +188,6 @@ pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, S
         }
 
         "CHROME" => {
-            if role != Rol::Admin {
-                return (false, "FORBIDDEN".to_string());
-            }
-
             let paths = [
                 r"C:\Program Files\Google\Chrome\Application\chrome.exe",
                 r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
@@ -224,10 +215,6 @@ pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, S
         }
 
         "PS" => {
-            if role != Rol::Admin {
-                return (false, "FORBIDDEN".to_string());
-            }
-
             if argument.is_empty() {
                 return (false, "FALTA_ARGUMENTO_PS".to_string());
             }
