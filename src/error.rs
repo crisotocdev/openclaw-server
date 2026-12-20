@@ -3,6 +3,7 @@
 pub(crate) enum Failure {
     Unauthorized,
     Forbidden,
+    Confirmation(crate::confirmation::Rejection),
     UnknownCommand,
     InvalidArgument(&'static str),
     ExecutionFailed(String),
@@ -18,6 +19,7 @@ impl Failure {
     pub(crate) fn message(self) -> String {
         match self {
             Self::Unauthorized => "UNAUTHORIZED".into(),
+            Self::Confirmation(reason) => reason.code().into(),
             Self::Forbidden => "FORBIDDEN".into(),
             Self::UnknownCommand => "COMANDO_DESCONOCIDO".into(),
             Self::InvalidArgument(reason) => reason.into(),

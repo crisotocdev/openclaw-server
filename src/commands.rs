@@ -1,4 +1,5 @@
 use crate::api::{CommandCatalog, SystemStatus};
+use crate::confirmation::{Attempt, Rejection};
 use crate::error::{self, Failure, Outcome};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -96,19 +97,26 @@ fn help_response(role: Rol) -> Outcome {
 }
 
 pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, String) {
-    error::legacy(execute_command(role, message, started_at))
+    error::legacy(execute_command(role, message, started_at, None))
 }
-pub(crate) fn execute_command(role: Rol, message: &str, started_at: Instant) -> Outcome {
-    dispatch(role, message, started_at, powershell::run)
+pub(crate) fn execute_command(
+    role: Rol,
+    message: &str,
+    started_at: Instant,
+    attempt: Option<Attempt<'_>>,
+) -> Outcome {
+    dispatch(role, message, started_at, attempt, powershell::run)
 }
 
 fn dispatch(
     role: Rol,
     message: &str,
     started_at: Instant,
+    attempt: Option<Attempt<'_>>,
     execute: impl FnOnce(&str) -> Outcome,
 ) -> Outcome {
-    let message = message.trim();
+    let original = message;
+    let message = original.trim();
 
     if message.is_empty() {
         return Err(Failure::InvalidArgument("MENSAJE_VACIO"));
@@ -137,6 +145,16 @@ fn dispatch(
     };
     if !tool.allows(role) {
         return Err(Failure::Forbidden);
+    }
+
+    if tool.requires_confirmation {
+        attempt
+            .ok_or(Failure::Confirmation(Rejection::Invalid))?
+            .check(role, original)
+            .map_err(Failure::Confirmation)?;
+    } else if attempt.is_some_and(|request| request.id.is_some()) {
+        // Do not execute a different operation with a supplied challenge.
+        return Err(Failure::Confirmation(Rejection::Invalid));
     }
 
     match tool.name {
@@ -258,6 +276,7 @@ mod tests {
                 role,
                 &format!("{command} ignored"),
                 Instant::now(),
+                None,
                 |requested| {
                     assert_eq!(requested, action);
                     Ok("sample output".to_owned())
@@ -284,13 +303,40 @@ mod tests {
     }
     #[test]
     fn ps_checks_role_before_calling_executor() {
-        let result = dispatch(Rol::User, "PS WHOAMI", Instant::now(), |_| {
+        let result = dispatch(Rol::User, "PS WHOAMI", Instant::now(), None, |_| {
             panic!("forbidden execution")
         });
         assert_eq!(result, Err(Failure::Forbidden));
-        let result = dispatch(Rol::Admin, "PS   WHOAMI ", Instant::now(), |action| {
-            Ok(action.to_string())
-        });
+        let store = crate::confirmation::Confirmations::default();
+        let token = std::process::id().to_string();
+        let attempt = |id| Attempt {
+            store: &store,
+            token: &token,
+            id,
+        };
+        let message = "PS   WHOAMI ";
+        let result = dispatch(
+            Rol::Admin,
+            message,
+            Instant::now(),
+            Some(attempt(None)),
+            |_| panic!("unconfirmed execution"),
+        );
+        let Err(Failure::Confirmation(Rejection::Required(id))) = result else {
+            panic!("expected challenge")
+        };
+
+        let result = dispatch(
+            Rol::Admin,
+            message,
+            Instant::now(),
+            Some(attempt(Some(id.as_str()))),
+            |action| Ok(action.to_owned()),
+        );
         assert_eq!(result, Ok("WHOAMI".into()));
+        assert_eq!(
+            handle_message(Rol::Admin, message, Instant::now()),
+            (false, "INVALID_CONFIRMATION".into())
+        );
     }
 }

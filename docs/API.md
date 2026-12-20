@@ -6,7 +6,7 @@ V1 identifica el contrato de MeriPanel. El campo `version` siempre indica la ver
 
 El servidor activo usa Axum en `src/main.rs` y `src/app.rs`. El archivo `src/server.rs` contiene un protocolo TCP antiguo que no se compila desde lib.rs ni main.rs. Su llamada a handle_message tiene una firma obsoleta. No forma parte de la API HTTP.
 
-Los POST reciben `Content-Type: application/json`. Los campos indicados son cadenas obligatorias. Serde ignora campos adicionales. El token va en el cuerpo. La cabecera Authorization por sí sola no autentica. Login, verify y cmd requieren la extensión ConnectInfo. Las respuestas de aplicación son JSON salvo el texto de ping.
+Los POST reciben `Content-Type: application/json`. Los campos de solicitud son cadenas obligatorias salvo el identificador opcional de confirmación. Serde ignora campos adicionales. El token va en el cuerpo. La cabecera Authorization por sí sola no autentica. Login, verify y cmd requieren la extensión ConnectInfo. Las respuestas de aplicación son JSON salvo el texto de ping.
 
 El servidor compara el token con MERIBOT_ADMIN_TOKEN y MERIBOT_USER_TOKEN en cada petición. Recorta espacios externos de ambos lados y distingue mayúsculas. Rechaza valores ausentes o en blanco. ADMIN tiene precedencia si coinciden ambos tokens, por lo que deben ser distintos. UNKNOWN identifica un fallo, nunca concede permisos. El cliente conserva y elimina su sesión localmente. No hay renovación, caducidad ni logout HTTP.
 
@@ -39,7 +39,7 @@ HTTP 401 para token incorrecto o vacío.
 {"token":"<token>","message":"PING"}
 ```
 
-HTTP 200 tras autenticar. Los cinco campos son obligatorios. Solo `ok` es booleano. MeriPanel interpreta `response` como texto y vuelve a analizarlo como JSON para HELP y STATUS cuando tienen éxito.
+HTTP 200 tras autenticar. Se conservan los cinco campos base. Las respuestas de confirmación añaden campos específicos. MeriPanel interpreta `response` como texto y vuelve a analizarlo como JSON para HELP y STATUS cuando tienen éxito.
 
 ```json
 {"ok":true,"role":"USER","command":"PING","argument":"","response":"PONG"}
@@ -74,7 +74,7 @@ ADMIN hereda USER. El orden de esta tabla coincide con HELP.
 | NOTA | ADMIN | NOTEPAD_ABIERTO |
 | VSCODE | ADMIN | VSCODE_ABIERTO |
 | CHROME | ADMIN | CHROME_ABIERTO |
-| PS | ADMIN | Texto de una acción permitida |
+| PS | ADMIN | Confirmación obligatoria y luego texto de una acción permitida |
 
 La apertura indica que se inició un proceso. La interfaz gráfica podría no llegar a mostrarse.
 
@@ -88,12 +88,46 @@ Se recortan los extremos del mensaje. El ejecutor reconoce el primer espacio en 
 
 Solo PS interpreta un argumento. Los demás lo ignoran aunque se devuelva en argument. PS admite únicamente GET_TIME, LIST_PROCESSES, WHOAMI y SYSINFO sin distinguir mayúsculas. No acepta scripts libres.
 
+### Confirmación obligatoria en POST /cmd
+
+Las herramientas con `requiresConfirmation: true` requieren dos peticiones al mismo endpoint. Así se mantienen la autenticación, el mensaje original y el formato de las respuestas conocidas por MeriPanel. Las herramientas sin esa marca siguen funcionando con la petición habitual, sin enviar `confirmationId`.
+
+1. Enviar el token y el mensaje. El servidor verifica primero el token y los permisos del rol. Un token inválido recibe 401 y USER no obtiene un desafío para PS (HTTP 200, FORBIDDEN). Los campos enviados por el cliente como `role` o `confirmed` no conceden autorización.
+
 ```json
 {"token":"<token-admin>","message":"PS GET_TIME"}
 ```
+
+2. MeriCore responde HTTP 200 con `Cache-Control: no-store` sin ejecutar la acción. El identificador del ejemplo representa una cadena de 64 caracteres hexadecimales generada con 32 bytes aleatorios del sistema operativo.
+
+```json
+{"ok":false,"role":"ADMIN","command":"PS","argument":"GET_TIME","response":"CONFIRMATION_REQUIRED","code":"CONFIRMATION_REQUIRED","confirmationId":"<id>","expiresInSeconds":60}
+```
+
+3. Mostrar la operación exacta al usuario. Solo tras su aceptación explícita, repetir la solicitud con el identificador. Usar el mensaje original almacenado temporalmente en memoria, sin reconstruirlo a partir de command y argument. Si se cancela, descartar el identificador y dejar expirar la solicitud. No registrar el identificador ni reintentar automáticamente. El protocolo comprueba la segunda petición autenticada, pero por sí solo no acredita que una persona pulsara un botón.
+
+```json
+{"token":"<token-admin>","message":"PS GET_TIME","confirmationId":"<id>"}
+```
+
+4. MeriCore vuelve a autenticar y autorizar. Comprueba el rol, el token normalizado y el mensaje completo exacto, incluidos espacios, mayúsculas y argumentos. Consume la confirmación una sola vez bajo exclusión mutua antes de validar los argumentos y la lista permitida, incluso si después se rechaza la acción o falla su ejecución. El resultado recupera el formato habitual.
+
 ```json
 {"ok":true,"role":"ADMIN","command":"PS","argument":"GET_TIME","response":"<fecha y hora del sistema>"}
 ```
+
+El plazo es de 60 segundos medidos con reloj monotónico desde la emisión. Cada petición sin identificador o con valor null inicia un desafío nuevo para una herramienta que lo requiere. La instancia del router comparte hasta 256 desafíos pendientes entre sus solicitudes. Conserva únicamente una huella SHA-256 vinculada a la operación y el vencimiento en memoria. Reiniciar el servidor invalida los desafíos. Se retiran las entradas caducadas al emitir nuevas y se comprueba la caducidad al consumir. Una solicitud con un mensaje distinto no consume la operación original. Para usuarios que compartan el mismo token, la identidad es ese token y su rol.
+
+Los errores de confirmación devuelven HTTP 200, `ok: false`, `Cache-Control: no-store` y el mismo valor en code y response, sin identificador ni plazo.
+
+- `INVALID_CONFIRMATION` indica un identificador desconocido, usado, caducado o incompatible. También se rechaza un identificador enviado a un comando autorizado que no requiere confirmación. Un tipo JSON incorrecto para el identificador se rechaza durante la deserialización.
+- `CONFIRMATION_UNAVAILABLE` indica que no se puede emitir o verificar de forma segura, por ejemplo al agotar la capacidad de emisión. No se ejecuta la operación.
+
+```json
+{"ok":false,"role":"ADMIN","command":"PS","argument":"GET_TIME","response":"INVALID_CONFIRMATION","code":"INVALID_CONFIRMATION"}
+```
+
+Una confirmación válida no amplía la lista de acciones. Por ejemplo, tras confirmar `PS Get-Process` se recibe HTTP 200 con `ok: false` y `response: "ACCION_NO_PERMITIDA"`. Un cliente que no implemente el segundo envío no podrá ejecutar PS.
 
 ### HELP
 
@@ -175,7 +209,7 @@ El identificador estable usa categoría y operación separadas por un punto. La 
 | app | app.vscode, app.chrome | VSCODE, CHROME |
 | shell | shell.powershell | PS |
 
-Solo PS declara los tres indicadores booleanos en true. La marca requires_confirmation sirve para que un cliente solicite confirmación antes de usar esa herramienta. El servidor todavía no exige un segundo paso en /cmd. La lista cerrada de acciones y la autorización ADMIN siguen vigentes.
+Solo PS declara los tres indicadores booleanos en true. El servidor exige la confirmación descrita en POST /cmd. La autorización ADMIN y la lista cerrada de acciones siguen vigentes.
 
 HTTP 401 devuelve el mismo error que verify, sin catálogo.
 
@@ -191,7 +225,7 @@ Logout deja un archivo nuevo vacío para impedir que reaparezca la sesión anter
 
 ## Registro de operaciones
 
-Login, verify, cmd y la consulta de herramientas registran una línea JSON por operación procesada. El registro incluye timestamp RFC 3339, role, action, result y duration_ms desde el inicio del handler. No incluye cuerpos, IP, argumentos, salidas ni detalles de error. Los comandos desconocidos se agrupan como UNKNOWN_COMMAND. Los rechazos anteriores al handler no pasan por este registro.
+Login, verify, cmd y la consulta de herramientas registran una línea JSON por operación procesada. El registro incluye timestamp RFC 3339, role, action, result y duration_ms desde el inicio del handler. No incluye cuerpos, IP, argumentos, tokens, identificadores de confirmación, salidas ni detalles de error. La emisión del desafío registra ERROR porque la operación no se ejecutó. Los comandos desconocidos se agrupan como UNKNOWN_COMMAND. Los rechazos anteriores al handler no pasan por este registro.
 
 El resultado interno marca ERROR al fallar PowerShell y la respuesta HTTP contiene ok false. Los registros anteriores pueden incluir argumentos y no se reescriben. Los archivos diarios siguen en logs/ y pueden contener líneas del formato anterior.
 
