@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 
-use moltbot_server::app;
+use meribot_core::app;
 
 #[tokio::main]
 async fn main() {
@@ -11,14 +11,14 @@ async fn main() {
     }
 
     // Chequeo rápido de tokens
-    if std::env::var("MOLTBOT_ADMIN_TOKEN").is_err() {
-        println!("⚠️ Falta MOLTBOT_ADMIN_TOKEN");
+    if std::env::var("MERIBOT_ADMIN_TOKEN").is_err() {
+        println!("⚠️ Falta MERIBOT_ADMIN_TOKEN");
     }
-    if std::env::var("MOLTBOT_USER_TOKEN").is_err() {
-        println!("⚠️ Falta MOLTBOT_USER_TOKEN");
+    if std::env::var("MERIBOT_USER_TOKEN").is_err() {
+        println!("⚠️ Falta MERIBOT_USER_TOKEN");
     }
 
-    println!("🚀 Iniciando MoltBot Server...");
+    println!("🚀 Iniciando MeriCore...");
 
     let app = app::build_router();
 

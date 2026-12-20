@@ -1,0 +1,13 @@
+MeriBot para Windows
+
+Con Rust y Cargo instalados, abre PowerShell en la carpeta que contiene Cargo.toml.
+Configura las variables MERIBOT_* en .env antes de iniciar el servidor.
+
+Para iniciar MeriCore:
+    cargo run
+
+Para instalar el CLI desde esta carpeta:
+    cargo install --path . --bin meribot
+
+Para consultar la ayuda del CLI:
+    meribot

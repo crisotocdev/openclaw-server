@@ -1,33 +1,15 @@
+use crate::api::{CommandCatalog, SystemStatus};
+use crate::error::{self, Failure, Outcome};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::auth::Rol;
-use crate::powershell;
+use crate::{powershell, tools};
 
 use serde::Serialize;
 use sysinfo::System;
-
-#[derive(Serialize)]
-struct StatusResponse {
-    status: String,
-    version: String,
-    uptime: String,
-    os: String,
-    pid: u32,
-    cpu: f32,
-
-    // Estos valores se envían en MiB.
-    // El frontend actualmente los divide entre 1024 para mostrarlos en GiB.
-    ram_used: f64,
-    ram_total: f64,
-}
-
-#[derive(Serialize)]
-struct HelpResponse {
-    user: Vec<&'static str>,
-    admin: Vec<&'static str>,
-}
 
 fn format_uptime(started_at: Instant) -> String {
     let total_seconds = started_at.elapsed().as_secs();
@@ -43,54 +25,44 @@ fn format_uptime(started_at: Instant) -> String {
         result.push_str(&format!("{days}d "));
     }
 
-    result.push_str(&format!(
-        "{hours:02}:{minutes:02}:{seconds:02}"
-    ));
+    result.push_str(&format!("{hours:02}:{minutes:02}:{seconds:02}"));
 
     result
 }
 
-
-fn serialize_response<T: Serialize>(value: &T) -> (bool, String) {
+fn serialize_response<T: Serialize>(value: &T) -> Outcome {
     match serde_json::to_string(value) {
-        Ok(json) => (true, json),
-        Err(error) => (false, format!("ERROR_SERIALIZACION: {error}")),
+        Ok(json) => Ok(json),
+        Err(error) => Err(Failure::Serialization(error.to_string())),
     }
 }
 
-fn status_response(started_at: Instant) -> (bool, String) {
-    /*
-     * System::new_all() realiza una primera lectura del sistema.
-     */
-    let mut system = System::new_all();
+fn status_response(started_at: Instant) -> Outcome {
+    static METRICS: OnceLock<Mutex<(System, Instant)>> = OnceLock::new();
+    let metrics = METRICS.get_or_init(|| {
+        let mut system = System::new();
+        // La primera muestra de CPU necesita dos lecturas separadas.
+        system.refresh_cpu_usage();
+        thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+        system.refresh_cpu_usage();
+        system.refresh_memory();
+        Mutex::new((system, Instant::now()))
+    });
 
-    /*
-     * El uso de CPU se calcula comparando mediciones.
-     * Esperamos brevemente antes de refrescar nuevamente.
-     */
-    thread::sleep(Duration::from_millis(250));
-    system.refresh_all();
+    let mut guard = metrics.lock().unwrap_or_else(|err| err.into_inner());
+    let (system, updated) = &mut *guard;
+    if updated.elapsed() >= Duration::from_secs(1) {
+        system.refresh_cpu_usage();
+        system.refresh_memory();
+        *updated = Instant::now();
+    }
+    let cpus = system.cpus();
+    let cpu_usage = cpus.iter().map(|cpu| cpu.cpu_usage()).sum::<f32>() / cpus.len().max(1) as f32;
+    let ram_used = system.used_memory() as f64 / 1024.0 / 1024.0;
+    let ram_total = system.total_memory() as f64 / 1024.0 / 1024.0;
+    drop(guard);
 
-    /*
-     * Calculamos el promedio de uso de todos los núcleos.
-     *
-     * Así evitamos depender de:
-     * - global_cpu_info(), utilizado por sysinfo antiguo.
-     * - global_cpu_usage(), utilizado por sysinfo nuevo.
-     */
-    let cpu_usage = {
-        let cpus = system.cpus();
-
-        if cpus.is_empty() {
-            0.0
-        } else {
-            let total_usage: f32 = cpus.iter().map(|cpu| cpu.cpu_usage()).sum();
-
-            total_usage / cpus.len() as f32
-        }
-    };
-
-    let response = StatusResponse {
+    let response = SystemStatus {
         status: "online".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         uptime: format_uptime(started_at),
@@ -102,29 +74,44 @@ fn status_response(started_at: Instant) -> (bool, String) {
          * Convertimos bytes a MiB.
          * El frontend divide posteriormente entre 1024 para mostrar GiB.
          */
-        ram_used: system.used_memory() as f64 / 1024.0 / 1024.0,
-        ram_total: system.total_memory() as f64 / 1024.0 / 1024.0,
+        ram_used,
+        ram_total,
     };
 
     serialize_response(&response)
 }
 
-fn help_response() -> (bool, String) {
-    let response = HelpResponse {
-        user: vec![
-            "PING", "TIME", "PROCESOS", "WHOAMI", "SYSINFO", "STATUS", "HELP", "VERSION",
-        ],
-        admin: vec!["NOTA", "VSCODE", "CHROME", "PS"],
+fn help_response(role: Rol) -> Outcome {
+    let mut catalog = CommandCatalog {
+        user: Vec::new(),
+        admin: Vec::new(),
     };
-
-    serialize_response(&response)
+    for tool in tools::available_to(role) {
+        match tool.min_role {
+            Rol::User => catalog.user.push(tool.name),
+            Rol::Admin => catalog.admin.push(tool.name),
+        }
+    }
+    serialize_response(&catalog)
 }
 
 pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, String) {
+    error::legacy(execute_command(role, message, started_at))
+}
+pub(crate) fn execute_command(role: Rol, message: &str, started_at: Instant) -> Outcome {
+    dispatch(role, message, started_at, powershell::run)
+}
+
+fn dispatch(
+    role: Rol,
+    message: &str,
+    started_at: Instant,
+    execute: impl FnOnce(&str) -> Outcome,
+) -> Outcome {
     let message = message.trim();
 
     if message.is_empty() {
-        return (false, "MENSAJE_VACIO".to_string());
+        return Err(Failure::InvalidArgument("MENSAJE_VACIO"));
     }
 
     /*
@@ -142,57 +129,51 @@ pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, S
     let argument = message[command_end..].trim();
 
     if command.is_empty() {
-        return (false, "FORMATO_INVALIDO".to_string());
+        return Err(Failure::InvalidArgument("FORMATO_INVALIDO"));
     }
 
-    match command.as_str() {
+    let Some(tool) = tools::find(&command) else {
+        return Err(Failure::UnknownCommand);
+    };
+    if !tool.allows(role) {
+        return Err(Failure::Forbidden);
+    }
+
+    match tool.name {
         // =========================
         // USER + ADMIN
         // =========================
-        "PING" => (true, "PONG".to_string()),
+        "PING" => Ok("PONG".to_string()),
 
-        "TIME" => (true, powershell::ejecutar("GET_TIME")),
+        "TIME" => execute("GET_TIME"),
 
-        "PROCESOS" => (true, powershell::ejecutar("LIST_PROCESSES")),
+        "PROCESOS" => execute("LIST_PROCESSES"),
 
-        "WHOAMI" => (true, powershell::ejecutar("WHOAMI")),
+        "WHOAMI" => execute("WHOAMI"),
 
-        "SYSINFO" => (true, powershell::ejecutar("SYSINFO")),
+        "SYSINFO" => execute("SYSINFO"),
 
-        "VERSION" => (
-            true,
-            format!("MOLTBOT_VERSION {}", env!("CARGO_PKG_VERSION")),
-        ),
+        "VERSION" => Ok(format!("MERIBOT_VERSION {}", env!("CARGO_PKG_VERSION"))),
 
         "STATUS" => status_response(started_at),
 
-        "HELP" => help_response(),
+        "HELP" => help_response(role),
 
         // =========================
         // ADMIN ONLY
         // =========================
-        "NOTA" => {
-            if role != Rol::Admin {
-                return (false, "FORBIDDEN".to_string());
-            }
-
-            match Command::new("notepad.exe").spawn() {
-                Ok(_) => (true, "NOTEPAD_ABIERTO".to_string()),
-                Err(error) => (false, format!("ERROR_NOTEPAD: {error}")),
-            }
-        }
+        "NOTA" => match Command::new("notepad.exe").spawn() {
+            Ok(_) => Ok("NOTEPAD_ABIERTO".to_string()),
+            Err(error) => Err(Failure::ExecutionFailed(format!("ERROR_NOTEPAD: {error}"))),
+        },
 
         "VSCODE" => {
-            if role != Rol::Admin {
-                return (false, "FORBIDDEN".to_string());
-            }
-
             /*
              * Primero intentamos ejecutar el comando `code`
              * disponible en el PATH.
              */
             if Command::new("cmd").args(["/C", "code"]).spawn().is_ok() {
-                return (true, "VSCODE_ABIERTO".to_string());
+                return Ok("VSCODE_ABIERTO".to_string());
             }
 
             /*
@@ -201,7 +182,7 @@ pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, S
             let program_files_path = r"C:\Program Files\Microsoft VS Code\Code.exe";
 
             if Command::new(program_files_path).spawn().is_ok() {
-                return (true, "VSCODE_ABIERTO".to_string());
+                return Ok("VSCODE_ABIERTO".to_string());
             }
 
             /*
@@ -214,18 +195,16 @@ pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, S
                     .join("Code.exe");
 
                 if Command::new(user_path).spawn().is_ok() {
-                    return (true, "VSCODE_ABIERTO".to_string());
+                    return Ok("VSCODE_ABIERTO".to_string());
                 }
             }
 
-            (false, "ERROR_VSCODE: no se encontró Code.exe".to_string())
+            Err(Failure::ExecutionFailed(
+                "ERROR_VSCODE: no se encontró Code.exe".to_string(),
+            ))
         }
 
         "CHROME" => {
-            if role != Rol::Admin {
-                return (false, "FORBIDDEN".to_string());
-            }
-
             let paths = [
                 r"C:\Program Files\Google\Chrome\Application\chrome.exe",
                 r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
@@ -233,7 +212,7 @@ pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, S
 
             for path in paths {
                 if Command::new(path).spawn().is_ok() {
-                    return (true, "CHROME_ABIERTO".to_string());
+                    return Ok("CHROME_ABIERTO".to_string());
                 }
             }
 
@@ -245,28 +224,73 @@ pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, S
                     .join("chrome.exe");
 
                 if Command::new(user_path).spawn().is_ok() {
-                    return (true, "CHROME_ABIERTO".to_string());
+                    return Ok("CHROME_ABIERTO".to_string());
                 }
             }
 
-            (false, "ERROR_CHROME: no se encontró chrome.exe".to_string())
+            Err(Failure::ExecutionFailed(
+                "ERROR_CHROME: no se encontró chrome.exe".to_string(),
+            ))
         }
 
         "PS" => {
-            if role != Rol::Admin {
-                return (false, "FORBIDDEN".to_string());
-            }
-
             if argument.is_empty() {
-                return (false, "FALTA_ARGUMENTO_PS".to_string());
+                return Err(Failure::InvalidArgument("FALTA_ARGUMENTO_PS"));
             }
 
-            (true, powershell::ejecutar(argument))
+            execute(argument)
         }
 
         // =========================
         // UNKNOWN
         // =========================
-        _ => (false, "COMANDO_DESCONOCIDO".to_string()),
+        _ => Err(Failure::UnknownCommand),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_mapping(command: &str, action: &str) {
+        for role in [Rol::User, Rol::Admin] {
+            let result = dispatch(
+                role,
+                &format!("{command} ignored"),
+                Instant::now(),
+                |requested| {
+                    assert_eq!(requested, action);
+                    Ok("sample output".to_owned())
+                },
+            );
+            assert_eq!(result, Ok("sample output".to_owned()));
+        }
+    }
+    #[test]
+    fn time() {
+        check_mapping("TIME", "GET_TIME");
+    }
+    #[test]
+    fn whoami() {
+        check_mapping("WHOAMI", "WHOAMI");
+    }
+    #[test]
+    fn sysinfo() {
+        check_mapping("SYSINFO", "SYSINFO");
+    }
+    #[test]
+    fn procesos() {
+        check_mapping("PROCESOS", "LIST_PROCESSES");
+    }
+    #[test]
+    fn ps_checks_role_before_calling_executor() {
+        let result = dispatch(Rol::User, "PS WHOAMI", Instant::now(), |_| {
+            panic!("forbidden execution")
+        });
+        assert_eq!(result, Err(Failure::Forbidden));
+        let result = dispatch(Rol::Admin, "PS   WHOAMI ", Instant::now(), |action| {
+            Ok(action.to_string())
+        });
+        assert_eq!(result, Ok("WHOAMI".into()));
     }
 }

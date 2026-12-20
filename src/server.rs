@@ -9,7 +9,7 @@ pub fn start() {
     let listener = TcpListener::bind(direccion)
         .expect("No se pudo iniciar el servidor");
 
-    println!("🚀 Moltbot Server iniciado en {}", direccion);
+    println!("🚀 MeriCore iniciado en {}", direccion);
     println!("📡 Esperando conexión...");
 
     for stream in listener.incoming() {
@@ -65,7 +65,6 @@ pub fn start() {
                     continue;
                 }
 
-                println!("📱 ({:?}) Mensaje recibido: {}", role, mensaje);
 
                 // 6) Manejo de comandos (en 4E usaremos el role para permisos)
                 let (ok, respuesta) = commands::handle_message(mensaje);

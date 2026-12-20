@@ -1,8 +1,8 @@
 [package]
-name = "moltbot_server"
+name = "meribot_core"
 version = "0.1.0"
 edition = "2024"
-default-run = "moltbot_server"
+default-run = "meribot_core"
 
 [dependencies]
 axum = "0.7"
@@ -22,3 +22,4 @@ dirs = "5"
 
 # (puedes dejar esto vacío por ahora)
 [dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
