@@ -2,6 +2,22 @@
 
 V1 identifica el contrato de MeriPanel. El campo `version` siempre indica la versión del paquete Rust (0.1.0 en los ejemplos). Las rutas originales siguen sin prefijo. Los valores entre < > son marcadores, nunca credenciales reales.
 
+## Dirección de escucha y pruebas desde Android
+
+Sin `MERIBOT_BIND_ADDR`, el servidor HTTP solo escucha en `127.0.0.1:8080`. La variable del proceso tiene prioridad sobre el archivo `.env`. Se acepta una IP numérica y un puerto de 1 a 65535, como `127.0.0.1:8080`, `192.168.1.20:8080` o `[::1]:8080`. Un valor vacío o inválido detiene el arranque. Si el archivo existe pero no puede cargarse, el servidor también se detiene. Tras abrir el socket se muestra la dirección efectiva.
+
+Para una prueba LAN, usa únicamente una red de confianza y restringe el acceso entrante en el firewall al teléfono de prueba. El tráfico HTTP, incluidos los tokens, viaja sin cifrar. Es preferible indicar la IPv4 de la interfaz Wi-Fi del PC. La dirección `0.0.0.0:8080` habilita **todas las interfaces IPv4**, incluidas otras redes conectadas al PC.
+
+1. Conecta el teléfono y el PC a la misma Wi-Fi. Identifica la IPv4 del adaptador Wi-Fi con `ipconfig`.
+2. Desde PowerShell, en la raíz de MeriCore, inicia una sesión LAN temporal. La variable se limita al proceso hijo y sus descendientes.
+
+```powershell
+cmd.exe /d /c "set MERIBOT_BIND_ADDR=0.0.0.0:8080&& cargo run --bin meribot_core"
+```
+
+3. Si la IPv4 del PC es `192.168.1.20`, comprueba `http://192.168.1.20:8080/ping` desde el teléfono. Debe responder `PONG`. Usa `http://192.168.1.20:8080` como API Base en MeriPanel. Sustituye la IP del ejemplo por la del PC. En el teléfono, `127.0.0.1` apunta al propio teléfono.
+4. Detén la prueba con Ctrl+C. Para volver al modo local, inicia `cargo run --bin meribot_core` sin una dirección LAN en el entorno ni en `.env`.
+
 ## Transporte y autenticación
 
 El servidor activo usa Axum en `src/main.rs` y `src/app.rs`. El archivo `src/server.rs` contiene un protocolo TCP antiguo que no se compila desde lib.rs ni main.rs. Su llamada a handle_message tiene una firma obsoleta. No forma parte de la API HTTP.
