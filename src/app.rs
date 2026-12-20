@@ -2,8 +2,10 @@ use crate::api::{
     CmdRequest, CmdResponse, LoginRequest, LoginResponse, ServiceHelp, ServiceStatus, TokenRequest,
     VerifyTokenResponse,
 };
+use crate::confirmation::{Attempt, Confirmations, TTL};
 use crate::error::{self, Failure};
 use crate::logger::Action;
+use axum::Extension;
 use axum::http::{Method, header};
 use axum::{
     Json, Router,
@@ -12,6 +14,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use std::sync::Arc;
 
 use std::net::SocketAddr;
 use std::sync::OnceLock;
@@ -41,7 +44,10 @@ pub fn router_with_config(config: auth::ConfigLookup) -> Router {
         .route("/status", get(status))
         .route("/login", post(login))
         .route("/auth/verify", post(verify_token))
-        .route("/cmd", post(cmd))
+        .route(
+            "/cmd",
+            post(cmd).layer(Extension(Arc::new(Confirmations::default()))),
+        )
         .route("/api/v1/tools", post(list_tools))
         .layer(cors)
         .with_state(config)
@@ -155,6 +161,7 @@ async fn login(
 }
 
 async fn cmd(
+    Extension(confirmations): Extension<Arc<Confirmations>>,
     State(config): State<auth::ConfigLookup>,
     ConnectInfo(_addr): ConnectInfo<SocketAddr>,
     Json(payload): Json<CmdRequest>,
@@ -189,12 +196,37 @@ async fn cmd(
     // 3) Ejecutar comando (sin token embebido)
     let started_at = *STARTED_AT.get_or_init(Instant::now);
     let result = tokio::task::spawn_blocking(move || {
-        commands::execute_command(role, &payload.message, started_at)
+        let attempt = Attempt {
+            store: &confirmations,
+            token: &payload.token,
+            id: payload.confirmation_id.as_deref(),
+        };
+        commands::execute_command(role, &payload.message, started_at, Some(attempt))
     })
     .await;
 
     let outcome = result.unwrap_or(Err(Failure::InternalError));
     logger::record(start, Some(role), action, outcome.is_ok());
+    if let Err(Failure::Confirmation(reason)) = &outcome {
+        let id = reason.id();
+        let body = CmdResponse {
+            ok: false,
+            role: role.as_str().to_owned(),
+            command,
+            argument,
+            response: reason.code().to_owned(),
+        };
+        return (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(crate::api::ConfirmationResponse {
+                body: &body,
+                code: reason.code(),
+                confirmation_id: id,
+                expires_in_seconds: id.map(|_| TTL.as_secs()),
+            }),
+        )
+            .into_response();
+    }
     let (ok, response) = error::legacy(outcome);
 
     let role_str = role.as_str();

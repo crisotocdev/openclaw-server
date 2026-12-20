@@ -2,6 +2,7 @@ pub mod api;
 pub mod app;
 pub mod auth;
 pub mod commands;
+mod confirmation;
 mod error;
 pub mod logger;
 pub mod powershell;

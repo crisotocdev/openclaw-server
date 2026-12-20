@@ -19,6 +19,22 @@ fn token(role: &str) -> String {
 }
 
 async fn request(path: &str, body: Option<String>, mime: &str, status: u16) -> String {
+    request_on(
+        meribot_core::app::router_with_config(config),
+        path,
+        body,
+        mime,
+        status,
+    )
+    .await
+}
+async fn request_on(
+    app: axum::Router,
+    path: &str,
+    body: Option<String>,
+    mime: &str,
+    status: u16,
+) -> String {
     let addr: SocketAddr = ([127, 0, 0, 1], 55555).into();
     let request = Request::builder()
         .method(if body.is_some() { "POST" } else { "GET" })
@@ -27,11 +43,9 @@ async fn request(path: &str, body: Option<String>, mime: &str, status: u16) -> S
         .extension(ConnectInfo(addr))
         .body(Body::from(body.unwrap_or_default()))
         .unwrap();
-    let res = meribot_core::app::router_with_config(config)
-        .oneshot(request)
-        .await
-        .unwrap();
+    let res = app.oneshot(request).await.unwrap();
     assert_eq!(res.status(), status, "{path}");
+    let cache = res.headers().get("cache-control").cloned();
     if status == 200 || status == 401 {
         assert_eq!(
             res.headers()["content-type"],
@@ -42,13 +56,17 @@ async fn request(path: &str, body: Option<String>, mime: &str, status: u16) -> S
             }
         );
     }
-    String::from_utf8(
+    let text = String::from_utf8(
         to_bytes(res.into_body(), 1024 * 1024)
             .await
             .unwrap()
             .to_vec(),
     )
-    .unwrap()
+    .unwrap();
+    if text.contains("\"code\":\"CONFIRMATION_REQUIRED\"") {
+        assert_eq!(cache.unwrap(), "no-store");
+    }
+    text
 }
 
 async fn post(path: &str, body: Value, status: u16) -> Value {
@@ -181,10 +199,17 @@ async fn admin_help_includes_all_admin_tools() {
 
 #[tokio::test]
 async fn ps_checks_role_before_rejecting_unlisted_actions() {
+    let app = meribot_core::app::router_with_config(config);
     for action in ["Get-Process", "Get-Service"] {
         for (role, expected) in [("USER", "FORBIDDEN"), ("ADMIN", "ACCION_NO_PERMITIDA")] {
             assert_eq!(
-                cmd(role, &format!("PS {action}")).await,
+                if role == "ADMIN" {
+                    let message = format!("PS {action}");
+                    let id = challenge(&app, &message).await;
+                    confirm(&app, &message, &id).await
+                } else {
+                    cmd(role, &format!("PS {action}")).await
+                },
                 json!({"ok":false,"role":role,"command":"PS","argument":action,"response":expected})
             );
         }
@@ -194,7 +219,13 @@ async fn ps_checks_role_before_rejecting_unlisted_actions() {
 #[cfg(target_os = "windows")]
 #[tokio::test]
 async fn admin_ps_get_time_still_succeeds() {
-    let data = cmd("ADMIN", "PS GET_TIME").await;
+    let app = meribot_core::app::router_with_config(config);
+    let id = challenge(&app, "PS GET_TIME").await;
+    let data = confirm(&app, "PS GET_TIME", &id).await;
+    assert_eq!(
+        confirm(&app, "PS GET_TIME", &id).await["code"],
+        "INVALID_CONFIRMATION"
+    );
     assert_eq!(data["ok"], true);
     assert_eq!(data["argument"], "GET_TIME");
     assert!(!data["response"].as_str().unwrap().is_empty());
@@ -233,8 +264,6 @@ async fn command_errors_and_argument_echo() {
         ),
         (" ping   Hi  ", "PING", "  Hi", true, "PONG"),
         ("ping\tHi", "PING\tHI", "", true, "PONG"),
-        ("PS", "PS", "", false, "FALTA_ARGUMENTO_PS"),
-        ("ps invalid", "PS", "invalid", false, "ACCION_NO_PERMITIDA"),
     ] {
         assert_eq!(
             cmd("ADMIN", message).await,
@@ -367,4 +396,177 @@ fn registry_ids_names_and_permissions_are_consistent() {
         assert!(tool.allows(Rol::Admin));
         assert_eq!(tool.allows(Rol::User), tool.min_role == Rol::User);
     }
+}
+
+async fn operation(app: &axum::Router, body: Value, status: u16) -> Value {
+    let raw = request_on(
+        app.clone(),
+        "/cmd",
+        Some(body.to_string()),
+        "application/json",
+        status,
+    )
+    .await;
+    serde_json::from_str(&raw).unwrap()
+}
+
+async fn challenge(app: &axum::Router, message: &str) -> String {
+    let data = operation(
+        app,
+        json!({"token":token("ADMIN"),"message":message,"confirmed":true}),
+        200,
+    )
+    .await;
+    assert_eq!(data["ok"], false);
+    assert_eq!(data["role"], "ADMIN");
+    assert_eq!(data["code"], "CONFIRMATION_REQUIRED");
+    assert_eq!(data["response"], "CONFIRMATION_REQUIRED");
+    assert_eq!(data["expiresInSeconds"], 60);
+    let id = data["confirmationId"].as_str().unwrap();
+    assert_eq!(id.len(), 64);
+    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+    id.to_owned()
+}
+
+async fn confirm(app: &axum::Router, message: &str, id: &str) -> Value {
+    operation(
+        app,
+        json!({"token":token("ADMIN"),"message":message,"confirmationId":id}),
+        200,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn challenges_require_authentication_and_cannot_override_permissions() {
+    let app = meribot_core::app::router_with_config(config);
+    let message = "PS GET_TIME";
+    let id = challenge(&app, message).await;
+    let invalid = operation(&app, json!({"token":"","message":message}), 401).await;
+    assert_eq!(invalid["response"], "UNAUTHORIZED");
+    assert!(invalid.get("confirmationId").is_none());
+    let user = operation(
+        &app,
+        json!({"token":token("USER"),"message":message,"confirmationId":id}),
+        200,
+    )
+    .await;
+    assert_eq!(user["response"], "FORBIDDEN");
+    assert_eq!(user["ok"], false);
+    assert!(user.get("confirmationId").is_none());
+}
+
+#[tokio::test]
+async fn confirmation_cannot_change_command_argument_or_original_text() {
+    let app = meribot_core::app::router_with_config(config);
+    let id = challenge(&app, "PS GET_TIME").await;
+    for other in [
+        "PING",
+        "PS WHOAMI",
+        "ps GET_TIME",
+        "PS  GET_TIME",
+        "PS GET_TIME ",
+    ] {
+        let data = confirm(&app, other, &id).await;
+        assert_eq!(data["ok"], false);
+        assert_eq!(data["code"], "INVALID_CONFIRMATION");
+        assert!(data.get("confirmationId").is_none());
+    }
+}
+
+#[tokio::test]
+async fn confirmation_cannot_be_replayed_even_after_allowlist_rejection() {
+    let app = meribot_core::app::router_with_config(config);
+    let message = "PS Get-Service";
+    let id = challenge(&app, message).await;
+    let other = meribot_core::app::router_with_config(config);
+    assert_eq!(
+        confirm(&other, message, &id).await["code"],
+        "INVALID_CONFIRMATION"
+    );
+    assert_eq!(
+        confirm(&app, message, &id).await["response"],
+        "ACCION_NO_PERMITIDA"
+    );
+    assert_eq!(
+        confirm(&app, message, &id).await["code"],
+        "INVALID_CONFIRMATION"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_confirmations_consume_only_once() {
+    let app = meribot_core::app::router_with_config(config);
+    let message = "PS Get-Process";
+    let id = challenge(&app, message).await;
+    let (a, b) = tokio::join!(confirm(&app, message, &id), confirm(&app, message, &id));
+    let mut responses = [
+        a["response"].as_str().unwrap(),
+        b["response"].as_str().unwrap(),
+    ];
+    responses.sort();
+    assert_eq!(responses, ["ACCION_NO_PERMITIDA", "INVALID_CONFIRMATION"]);
+}
+
+#[tokio::test]
+async fn malformed_or_invented_ids_fail_closed() {
+    let app = meribot_core::app::router_with_config(config);
+    for id in ["", "not-an-id", &"0".repeat(64)] {
+        let data = confirm(&app, "PS GET_TIME", id).await;
+        assert_eq!(data["ok"], false);
+        assert_eq!(data["code"], "INVALID_CONFIRMATION");
+    }
+}
+
+#[tokio::test]
+async fn ps_argument_validation_occurs_only_after_confirmation() {
+    let app = meribot_core::app::router_with_config(config);
+    for (message, arg, expected) in [
+        ("PS", "", "FALTA_ARGUMENTO_PS"),
+        ("ps invalid", "invalid", "ACCION_NO_PERMITIDA"),
+    ] {
+        let id = challenge(&app, message).await;
+        assert_eq!(
+            confirm(&app, message, &id).await,
+            json!({"ok":false,"role":"ADMIN","command":"PS","argument":arg,"response":expected})
+        );
+    }
+}
+
+// The child uses a separate directory so the test never reads real server logs.
+#[tokio::test]
+async fn confirmation_audit_excludes_token_and_id() {
+    use std::{fs, process};
+    const CHILD: &str = "MERICORE_TEST_AUDIT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let root = std::env::temp_dir().join(format!(
+            "meri-confirm-{}-{}",
+            process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        fs::create_dir(&root).unwrap();
+        let status = process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(&root)
+            .env(CHILD, "1")
+            .args(["--exact", "confirmation_audit_excludes_token_and_id"])
+            .status()
+            .unwrap();
+        let logged = root.join("logs").is_dir();
+        fs::remove_dir_all(root).unwrap();
+        assert!(status.success() && logged);
+        return;
+    }
+    let app = meribot_core::app::router_with_config(config);
+    let id = challenge(&app, "PS Get-Service").await;
+    let data = confirm(&app, "PS Get-Service", &id).await;
+    assert_eq!(data["response"], "ACCION_NO_PERMITIDA");
+    let mut events = 0;
+    for file in fs::read_dir("logs").unwrap() {
+        let log = fs::read_to_string(file.unwrap().path()).unwrap();
+        assert!(
+            !log.contains(&token("ADMIN")) && !log.contains(&id) && !log.contains("confirmationId")
+        );
+        events += log.lines().count();
+    }
+    assert_eq!(events, 2);
 }

@@ -38,6 +38,12 @@ pub struct VerifyTokenResponse {
 pub struct CmdRequest {
     pub token: String,
     pub message: String,
+    #[serde(
+        default,
+        rename = "confirmationId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub confirmation_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -108,4 +114,16 @@ impl From<&'static crate::tools::Tool> for ToolView {
             requires_confirmation: tool.requires_confirmation,
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConfirmationResponse<'a> {
+    #[serde(flatten)]
+    pub body: &'a CmdResponse,
+    pub code: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmation_id: Option<&'a crate::confirmation::ChallengeId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_in_seconds: Option<u64>,
 }
