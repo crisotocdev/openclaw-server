@@ -81,13 +81,18 @@ fn status_response(started_at: Instant) -> Outcome {
     serialize_response(&response)
 }
 
-fn help_response() -> Outcome {
-    let response = CommandCatalog {
-        user: tools::commands_for(Rol::User),
-        admin: tools::commands_for(Rol::Admin),
+fn help_response(role: Rol) -> Outcome {
+    let mut catalog = CommandCatalog {
+        user: Vec::new(),
+        admin: Vec::new(),
     };
-
-    serialize_response(&response)
+    for tool in tools::available_to(role) {
+        match tool.min_role {
+            Rol::User => catalog.user.push(tool.name),
+            Rol::Admin => catalog.admin.push(tool.name),
+        }
+    }
+    serialize_response(&catalog)
 }
 
 pub fn handle_message(role: Rol, message: &str, started_at: Instant) -> (bool, String) {
@@ -152,7 +157,7 @@ fn dispatch(
 
         "STATUS" => status_response(started_at),
 
-        "HELP" => help_response(),
+        "HELP" => help_response(role),
 
         // =========================
         // ADMIN ONLY

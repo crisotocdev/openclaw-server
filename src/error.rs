@@ -32,10 +32,7 @@ impl Failure {
 pub(crate) fn legacy(result: Outcome) -> (bool, String) {
     match result {
         Ok(text) => (true, text),
-        Err(error) => (
-            matches!(error, Failure::ShellRejected | Failure::ShellFailed(_)),
-            error.message(),
-        ),
+        Err(error) => (false, error.message()),
     }
 }
 
@@ -43,13 +40,17 @@ pub(crate) fn legacy(result: Outcome) -> (bool, String) {
 mod tests {
     use super::*;
     #[test]
-    fn shell_failures_preserve_legacy_flag() {
+    fn shell_rejected_preserves_message_and_returns_false() {
         let rejected = crate::powershell::run("invalid");
         assert_eq!(rejected, Err(Failure::ShellRejected));
-        assert_eq!(legacy(rejected), (true, "ACCION_NO_PERMITIDA".into()));
+        assert_eq!(legacy(rejected), (false, "ACCION_NO_PERMITIDA".into()));
+    }
+
+    #[test]
+    fn shell_failed_preserves_message_and_returns_false() {
         assert_eq!(
             legacy(Err(Failure::ShellFailed("STDERR: test".into()))),
-            (true, "STDERR: test".into())
+            (false, "STDERR: test".into())
         );
     }
     #[test]

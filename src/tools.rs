@@ -131,10 +131,6 @@ pub fn find(command: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|tool| tool.name == command)
 }
 
-pub fn commands_for(min_role: Rol) -> Vec<&'static str> {
-    TOOLS
-        .iter()
-        .filter(|tool| tool.min_role == min_role)
-        .map(|tool| tool.name)
-        .collect()
+pub fn available_to(role: Rol) -> impl Iterator<Item = &'static Tool> {
+    TOOLS.iter().filter(move |tool| tool.allows(role))
 }

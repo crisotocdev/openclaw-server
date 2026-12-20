@@ -247,9 +247,7 @@ async fn list_tools(
     let body = crate::api::ToolsResponse {
         ok: true,
         role,
-        tools: crate::tools::TOOLS
-            .iter()
-            .filter(|tool| tool.allows(role))
+        tools: crate::tools::available_to(role)
             .map(crate::api::ToolView::from)
             .collect(),
     };

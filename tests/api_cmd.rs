@@ -158,14 +158,46 @@ async fn cmd_user_cannot_execute_admin_commands() {
 }
 
 #[tokio::test]
-async fn help_is_nested_json_for_both_roles() {
-    for role in ["USER", "ADMIN"] {
-        assert_eq!(
-            cmd(role, "HELP").await,
-            json!({"ok":true,"role":role,"command":"HELP","argument":"",
-        "response":r#"{"user":["PING","TIME","PROCESOS","WHOAMI","SYSINFO","STATUS","HELP","VERSION"],"admin":["NOTA","VSCODE","CHROME","PS"]}"#})
-        );
+async fn user_help_excludes_ps_and_all_admin_tools() {
+    let data = cmd("USER", "HELP").await;
+    assert_eq!(
+        data,
+        json!({"ok":true,"role":"USER","command":"HELP","argument":"",
+        "response":r#"{"user":["PING","TIME","PROCESOS","WHOAMI","SYSINFO","STATUS","HELP","VERSION"],"admin":[]}"#})
+    );
+    for name in ["PS", "NOTA", "VSCODE", "CHROME"] {
+        assert!(!data["response"].as_str().unwrap().contains(name));
     }
+}
+
+#[tokio::test]
+async fn admin_help_includes_all_admin_tools() {
+    assert_eq!(
+        cmd("ADMIN", "HELP").await,
+        json!({"ok":true,"role":"ADMIN","command":"HELP","argument":"",
+        "response":r#"{"user":["PING","TIME","PROCESOS","WHOAMI","SYSINFO","STATUS","HELP","VERSION"],"admin":["NOTA","VSCODE","CHROME","PS"]}"#})
+    );
+}
+
+#[tokio::test]
+async fn ps_checks_role_before_rejecting_unlisted_actions() {
+    for action in ["Get-Process", "Get-Service"] {
+        for (role, expected) in [("USER", "FORBIDDEN"), ("ADMIN", "ACCION_NO_PERMITIDA")] {
+            assert_eq!(
+                cmd(role, &format!("PS {action}")).await,
+                json!({"ok":false,"role":role,"command":"PS","argument":action,"response":expected})
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[tokio::test]
+async fn admin_ps_get_time_still_succeeds() {
+    let data = cmd("ADMIN", "PS GET_TIME").await;
+    assert_eq!(data["ok"], true);
+    assert_eq!(data["argument"], "GET_TIME");
+    assert!(!data["response"].as_str().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -202,7 +234,7 @@ async fn command_errors_and_argument_echo() {
         (" ping   Hi  ", "PING", "  Hi", true, "PONG"),
         ("ping\tHi", "PING\tHI", "", true, "PONG"),
         ("PS", "PS", "", false, "FALTA_ARGUMENTO_PS"),
-        ("ps invalid", "PS", "invalid", true, "ACCION_NO_PERMITIDA"),
+        ("ps invalid", "PS", "invalid", false, "ACCION_NO_PERMITIDA"),
     ] {
         assert_eq!(
             cmd("ADMIN", message).await,
@@ -264,6 +296,12 @@ async fn tools_match_help_and_filter_by_role() {
         assert_eq!(tools.len(), count);
         let catalog: Value =
             serde_json::from_str(cmd(role, "HELP").await["response"].as_str().unwrap()).unwrap();
+        let names = catalog["user"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(catalog["admin"].as_array().unwrap());
+        assert!(names.eq(tools.iter().map(|tool| &tool["command"])));
         for (index, tool) in tools.iter().enumerate() {
             let admin = index >= 8;
             let ps = ids[index] == "shell.powershell";

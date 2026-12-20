@@ -97,10 +97,10 @@ Solo PS interpreta un argumento. Los demás lo ignoran aunque se devuelva en arg
 
 ### HELP
 
-Ambos roles reciben los dos grupos completos. admin contiene solo las capacidades adicionales.
+HELP y POST /api/v1/tools comparten el filtro de permisos. USER recibe ocho comandos y admin vacío. ADMIN recibe los ocho comandos comunes y los cuatro exclusivos en admin.
 
 ```json
-{"ok":true,"role":"USER","command":"HELP","argument":"","response":"{\"user\":[\"PING\",\"TIME\",\"PROCESOS\",\"WHOAMI\",\"SYSINFO\",\"STATUS\",\"HELP\",\"VERSION\"],\"admin\":[\"NOTA\",\"VSCODE\",\"CHROME\",\"PS\"]}"}
+{"ok":true,"role":"USER","command":"HELP","argument":"","response":"{\"user\":[\"PING\",\"TIME\",\"PROCESOS\",\"WHOAMI\",\"SYSINFO\",\"STATUS\",\"HELP\",\"VERSION\"],\"admin\":[]}"}
 ```
 
 ### STATUS
@@ -115,7 +115,7 @@ Valores dinámicos de ejemplo. El PID corresponde al proceso y os al sistema ope
 
 Con token válido, HTTP 200 y ok false cubren MENSAJE_VACIO, COMANDO_DESCONOCIDO, FORBIDDEN, FALTA_ARGUMENTO_PS, ERROR_INTERNO_CMD, ERROR_SERIALIZACION seguido de detalle y los errores ERROR_NOTEPAD, ERROR_VSCODE o ERROR_CHROME con detalle. FORMATO_INVALIDO es una guarda interna posterior al recorte del mensaje.
 
-Por compatibilidad, PS y los comandos que usan PowerShell devuelven ok true incluso para ACCION_NO_PERMITIDA, ERROR_EJECUCION con detalle, ERROR_DESCONOCIDO o STDERR con detalle. Una salida correcta vacía produce OK.
+PS y los comandos que usan PowerShell devuelven HTTP 200 con ok false para ACCION_NO_PERMITIDA, ERROR_EJECUCION con detalle, ERROR_DESCONOCIDO o STDERR con detalle. Una salida correcta vacía produce OK.
 
 ## Otras rutas originales
 
@@ -193,7 +193,7 @@ Logout deja un archivo nuevo vacío para impedir que reaparezca la sesión anter
 
 Login, verify, cmd y la consulta de herramientas registran una línea JSON por operación procesada. El registro incluye timestamp RFC 3339, role, action, result y duration_ms desde el inicio del handler. No incluye cuerpos, IP, argumentos, salidas ni detalles de error. Los comandos desconocidos se agrupan como UNKNOWN_COMMAND. Los rechazos anteriores al handler no pasan por este registro.
 
-El resultado interno marca ERROR al fallar PowerShell aunque el adaptador de compatibilidad conserve ok true en HTTP. Los registros anteriores pueden incluir argumentos y no se reescriben. Los archivos diarios siguen en logs/ y pueden contener líneas del formato anterior.
+El resultado interno marca ERROR al fallar PowerShell y la respuesta HTTP contiene ok false. Los registros anteriores pueden incluir argumentos y no se reescriben. Los archivos diarios siguen en logs/ y pueden contener líneas del formato anterior.
 
 ### Ejecución de SYSINFO en Windows
 
