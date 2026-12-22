@@ -82,12 +82,12 @@ fn status_response(started_at: Instant) -> Outcome {
     serialize_response(&response)
 }
 
-fn help_response(role: Rol) -> Outcome {
+fn help_response(tools: impl Iterator<Item = &'static tools::Tool>) -> Outcome {
     let mut catalog = CommandCatalog {
         user: Vec::new(),
         admin: Vec::new(),
     };
-    for tool in tools::available_to(role) {
+    for tool in tools {
         match tool.min_role {
             Rol::User => catalog.user.push(tool.name),
             Rol::Admin => catalog.admin.push(tool.name),
@@ -113,7 +113,7 @@ fn dispatch(
     message: &str,
     started_at: Instant,
     attempt: Option<Attempt<'_>>,
-    execute: impl FnOnce(&str) -> Outcome,
+    execute: impl Fn(&str) -> Outcome,
 ) -> Outcome {
     let original = message;
     let message = original.trim();
@@ -157,30 +157,105 @@ fn dispatch(
         return Err(Failure::Confirmation(Rejection::Invalid));
     }
 
+    run_tool(
+        role,
+        tool,
+        started_at,
+        Invocation::Client(argument, &execute),
+    )
+}
+
+enum Invocation<'a> {
+    Client(&'a str, &'a dyn Fn(&str) -> Outcome),
+    Agent,
+}
+
+impl Invocation<'_> {
+    fn query(self, action: &str, native: impl FnOnce() -> Outcome) -> Outcome {
+        match self {
+            Self::Client(_, execute) => execute(action),
+            Self::Agent => native(),
+        }
+    }
+}
+
+/// This entry point takes a registry entry, never model-supplied command text.
+pub(crate) fn execute_agent_tool(
+    role: Rol,
+    tool: &'static tools::Tool,
+    started_at: Instant,
+) -> Outcome {
+    let allowed = tools::agent_tools(role)
+        .find(|allowed| allowed.id == tool.id)
+        .ok_or(Failure::Forbidden)?;
+    run_tool(role, allowed, started_at, Invocation::Agent)
+}
+
+fn application(path: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(path);
+    for key in [
+        "MERIBOT_ADMIN_TOKEN",
+        "MERIBOT_USER_TOKEN",
+        "MERIBOT_ADMIN_PASS",
+        "MERIBOT_USER_PASS",
+    ] {
+        command.env_remove(key);
+    }
+    command
+}
+
+fn run_tool(
+    role: Rol,
+    tool: &tools::Tool,
+    started_at: Instant,
+    invocation: Invocation<'_>,
+) -> Outcome {
     match tool.name {
         // =========================
         // USER + ADMIN
         // =========================
         "PING" => Ok("PONG".to_string()),
 
-        "TIME" => execute("GET_TIME"),
+        "TIME" => invocation.query("GET_TIME", || Ok(chrono::Local::now().to_rfc3339())),
 
-        "PROCESOS" => execute("LIST_PROCESSES"),
+        "PROCESOS" => invocation.query("LIST_PROCESSES", || {
+            let mut system = System::new();
+            system.refresh_processes_specifics(sysinfo::ProcessRefreshKind::new());
+            let names: Vec<_> = system
+                .processes()
+                .values()
+                .take(10)
+                .map(|p| p.name())
+                .collect();
+            serialize_response(&names)
+        }),
 
-        "WHOAMI" => execute("WHOAMI"),
+        "WHOAMI" => invocation.query("WHOAMI", || {
+            std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" })
+                .map_err(|_| Failure::InternalError)
+        }),
 
-        "SYSINFO" => execute("SYSINFO"),
+        "SYSINFO" => invocation.query("SYSINFO", || {
+            serialize_response(&serde_json::json!({
+                "os": System::long_os_version(),
+                "kernel": System::kernel_version(),
+                "architecture": std::env::consts::ARCH,
+            }))
+        }),
 
         "VERSION" => Ok(format!("MERIBOT_VERSION {}", env!("CARGO_PKG_VERSION"))),
 
         "STATUS" => status_response(started_at),
 
-        "HELP" => help_response(role),
+        "HELP" => match invocation {
+            Invocation::Client(..) => help_response(tools::available_to(role)),
+            Invocation::Agent => help_response(tools::agent_tools(role)),
+        },
 
         // =========================
         // ADMIN ONLY
         // =========================
-        "NOTA" => match Command::new("notepad.exe").spawn() {
+        "NOTA" => match application("notepad.exe").spawn() {
             Ok(_) => Ok("NOTEPAD_ABIERTO".to_string()),
             Err(error) => Err(Failure::ExecutionFailed(format!("ERROR_NOTEPAD: {error}"))),
         },
@@ -190,7 +265,9 @@ fn dispatch(
              * Primero intentamos ejecutar el comando `code`
              * disponible en el PATH.
              */
-            if Command::new("cmd").args(["/C", "code"]).spawn().is_ok() {
+            if matches!(invocation, Invocation::Client(..))
+                && application("cmd").args(["/C", "code"]).spawn().is_ok()
+            {
                 return Ok("VSCODE_ABIERTO".to_string());
             }
 
@@ -199,7 +276,7 @@ fn dispatch(
              */
             let program_files_path = r"C:\Program Files\Microsoft VS Code\Code.exe";
 
-            if Command::new(program_files_path).spawn().is_ok() {
+            if application(program_files_path).spawn().is_ok() {
                 return Ok("VSCODE_ABIERTO".to_string());
             }
 
@@ -212,7 +289,7 @@ fn dispatch(
                     .join("Microsoft VS Code")
                     .join("Code.exe");
 
-                if Command::new(user_path).spawn().is_ok() {
+                if application(user_path).spawn().is_ok() {
                     return Ok("VSCODE_ABIERTO".to_string());
                 }
             }
@@ -229,7 +306,7 @@ fn dispatch(
             ];
 
             for path in paths {
-                if Command::new(path).spawn().is_ok() {
+                if application(path).spawn().is_ok() {
                     return Ok("CHROME_ABIERTO".to_string());
                 }
             }
@@ -241,7 +318,7 @@ fn dispatch(
                     .join("Application")
                     .join("chrome.exe");
 
-                if Command::new(user_path).spawn().is_ok() {
+                if application(user_path).spawn().is_ok() {
                     return Ok("CHROME_ABIERTO".to_string());
                 }
             }
@@ -252,6 +329,9 @@ fn dispatch(
         }
 
         "PS" => {
+            let Invocation::Client(argument, execute) = invocation else {
+                return Err(Failure::Forbidden);
+            };
             if argument.is_empty() {
                 return Err(Failure::InvalidArgument("FALTA_ARGUMENTO_PS"));
             }

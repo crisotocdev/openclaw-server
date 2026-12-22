@@ -15,6 +15,51 @@ pub(crate) enum Failure {
 
 pub(crate) type Outcome = Result<String, Failure>;
 
+/// Closed set of public failures. Never include provider or process diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AgentError {
+    Unauthorized,
+    InvalidMessage,
+    NotConfigured,
+    ProviderUnavailable,
+    ModelNotFound,
+    Timeout,
+    InvalidResponse,
+    ToolNotAllowed,
+    ToolLimitReached,
+    ToolFailed,
+}
+
+impl AgentError {
+    pub(crate) fn wire(self) -> (axum::http::StatusCode, &'static str) {
+        use axum::http::StatusCode as Http;
+        match self {
+            Self::Unauthorized => (Http::UNAUTHORIZED, "UNAUTHORIZED"),
+            Self::InvalidMessage => (Http::BAD_REQUEST, "AI_INVALID_MESSAGE"),
+            Self::NotConfigured => (Http::SERVICE_UNAVAILABLE, "AI_NOT_CONFIGURED"),
+            Self::ProviderUnavailable => (Http::SERVICE_UNAVAILABLE, "OLLAMA_UNAVAILABLE"),
+            Self::ModelNotFound => (Http::SERVICE_UNAVAILABLE, "MODEL_NOT_FOUND"),
+            Self::Timeout => (Http::GATEWAY_TIMEOUT, "OLLAMA_TIMEOUT"),
+            Self::InvalidResponse => (Http::BAD_GATEWAY, "AI_INVALID_RESPONSE"),
+            Self::ToolNotAllowed => (Http::FORBIDDEN, "AI_TOOL_NOT_ALLOWED"),
+            Self::ToolLimitReached => (Http::UNPROCESSABLE_ENTITY, "AI_TOOL_LIMIT_REACHED"),
+            Self::ToolFailed => (Http::INTERNAL_SERVER_ERROR, "AI_TOOL_FAILED"),
+        }
+    }
+}
+
+impl From<Failure> for AgentError {
+    fn from(error: Failure) -> Self {
+        match error {
+            Failure::Forbidden
+            | Failure::Confirmation(_)
+            | Failure::ShellRejected
+            | Failure::UnknownCommand => Self::ToolNotAllowed,
+            _ => Self::ToolFailed,
+        }
+    }
+}
+
 impl Failure {
     pub(crate) fn message(self) -> String {
         match self {

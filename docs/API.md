@@ -233,6 +233,84 @@ HTTP 401 devuelve el mismo error que verify, sin catálogo.
 {"ok":false,"role":"UNKNOWN","response":"UNAUTHORIZED"}
 ```
 
+## POST /api/v1/agent
+
+Consulta independiente en lenguaje natural. El cliente envía el mismo token que en verify y un mensaje. Se recortan los espacios exteriores. El mensaje debe ocupar de 1 a 8192 bytes UTF-8 tras el recorte. Campos adicionales como role, tools o confirmationId se ignoran. Cada petición comienza sin historial.
+
+```json
+{"token":"<token>","message":"¿Cómo está mi computador?"}
+```
+
+Ejemplos de HTTP 200. El texto depende del modelo y de las mediciones. La lista toolsUsed la construye MeriCore con las operaciones que terminaron correctamente y en orden de ejecución.
+
+```json
+{"ok":true,"role":"USER","response":"La CPU está al 12.5% y se usan 8.00 de 16.00 GiB de RAM.","toolsUsed":[{"id":"system.status","command":"STATUS"}]}
+```
+
+```json
+{"ok":true,"role":"ADMIN","response":"Hola, soy MeriBot.","toolsUsed":[]}
+```
+
+### Ollama local
+
+El agente utiliza la [API de chat de Ollama](https://docs.ollama.com/api/chat) en el mismo equipo que MeriCore. MeriPanel solo se conecta a MeriCore. No se necesita una clave del proveedor. Se pueden definir estas variables en el entorno de MeriCore o en su archivo local .env antes de arrancar.
+
+```dotenv
+MERIBOT_OLLAMA_URL=http://127.0.0.1:11434
+MERIBOT_AI_MODEL=qwen3:4b
+```
+
+Estos son también los valores predeterminados cuando faltan las variables. Un valor vacío es inválido. La URL debe usar HTTP, la IP `127.0.0.1` y un puerto de 1 a 65535, sin credenciales, rutas ni parámetros. El cliente no utiliza proxies ni sigue redirecciones. El modelo debe estar instalado y admitir llamadas a herramientas. Si se omite la etiqueta se añade `:latest`.
+
+Mantener Ollama escuchando únicamente en loopback, incluso si MeriCore se usa desde la LAN. Para bloquear también las funciones remotas del propio servidor, configurar [`OLLAMA_NO_CLOUD=1`](https://docs.ollama.com/faq) en el proceso de Ollama y reiniciarlo. MeriCore no cambia la configuración de Ollama ni instala modelos. Comprobar la presencia de `qwen3:4b` con `ollama list`.
+
+Después de autenticar y antes de enviar el mensaje, MeriCore comprueba el modelo exacto en [GET /api/tags](https://docs.ollama.com/api/tags). Rechaza nombres que contienen `cloud`, entradas de tamaño cero y alias con `remote_model` o `remote_host`. La comprobación confía en los metadatos del servicio local. El chat recibe las instrucciones, el mensaje, las definiciones permitidas y los resultados de esta petición. Los resultados pueden incluir métricas, nombre de usuario, nombres de procesos y datos del sistema operativo. MeriCore no envía el campo token ni guarda una conversación entre peticiones.
+
+### Permisos y límites de Agent V1
+
+**Agent V1 no puede ejecutar herramientas sensibles, usar shell ni solicitar confirmaciones.** La lista se deriva de src/tools.rs después de autenticar. Solo admite herramientas autorizadas sin argumentos, con sensitive y requires_confirmation en false y fuera de la categoría shell. HELP en el agente aplica el mismo filtro. HELP en /cmd y el catálogo general conservan sus permisos originales.
+
+| Rol | Herramientas disponibles |
+| --- | --- |
+| USER (8) | PING, TIME, PROCESOS, WHOAMI, SYSINFO, STATUS, HELP, VERSION |
+| ADMIN (11) | Las ocho anteriores más NOTA, VSCODE y CHROME |
+| Ningún rol | PS, incluido cualquier intento de invocar shell.powershell |
+
+Las [funciones de Ollama](https://docs.ollama.com/capabilities/tool-calling) usan los identificadores exactos de src/tools.rs, entre ellos `system.status`, `system.time` y `system.identity` para WHOAMI. Los saludos y presentaciones que solo contienen palabras de un vocabulario reducido en español o inglés se envían sin herramientas. Así, «Hola, ¿quién eres?» no consulta la identidad en Windows.
+
+MeriCore envía las definiciones en `tools` y limita `format` mediante un esquema JSON generado con los mismos identificadores. En `message.content` pide una decisión estructurada como `{"action":"system.status","more":false}` o una respuesta como `{"action":"reply","response":"Hola"}`. También acepta una función nativa de `message.tool_calls` con argumentos `{}`. El texto libre nunca se procesa como comando. Ambas vías de selección pasan por las mismas comprobaciones del identificador, rol y restricciones antes de ejecutar. El resultado vuelve al modelo en un mensaje de rol `tool` con `tool_name` y, si existe, `tool_call_id`.
+
+Los resultados son datos. Se escapan los delimitadores angulares de las plantillas. Solo las salidas controladas de PING, TIME, STATUS, HELP y VERSION permiten solicitar otra ejecución dentro del límite. Después de leer texto del equipo (PROCESOS, WHOAMI o SYSINFO), abrir una aplicación o ejecutar la tercera herramienta, se retiran las funciones y MeriCore solo acepta una respuesta final. Por ejemplo, un nombre de proceso que contenga instrucciones no puede provocar otra acción.
+
+El agente usa el dispatcher compartido. Para evitar PowerShell, TIME devuelve hora local RFC 3339, WHOAMI consulta el nombre de usuario del entorno del servidor, PROCESOS devuelve hasta diez nombres y SYSINFO limita los datos a sistema operativo, kernel y arquitectura. STATUS mide la actividad de MeriCore y el consumo del equipo. VSCODE usa directamente las ubicaciones de instalación conocidas, sin pasar por cmd. Las aperturas de aplicaciones son acciones reales y pueden ocurrir sin confirmación para ADMIN.
+
+Con una única ejecución de STATUS, TIME o WHOAMI, MeriCore comprueba que la respuesta contenga los valores de CPU y RAM, la hora local o el nombre de cuenta, respectivamente. Si falta alguno, devuelve una frase en español construida con los datos de la ejecución. Esta comprobación textual no verifica el resto de las afirmaciones del modelo ni se aplica a consultas con varias herramientas.
+
+Se admite una función por turno y hasta tres distintas por mensaje. Una decisión con `more: true` o una llamada nativa puede dejar disponibles otras funciones si el resultado lo permite. Con `more: false` solo se pide la respuesta final. Hay como máximo una consulta de modelos y cuatro solicitudes a POST /api/chat. El plazo es de 90 segundos por turno, incluidos hasta 5 segundos para listar los modelos en el primer turno. El tiempo de conexión se limita a 3 segundos. El chat usa `stream: false`, `think: false`, temperatura 0, semilla 42 y hasta 768 tokens de salida por turno. No se reintenta automáticamente.
+
+### Errores del agente
+
+Las respuestas JSON llevan `Cache-Control: no-store`. En caso de error, code y response coinciden. El rol es UNKNOWN si falla la autenticación. Las operaciones ya realizadas no se revierten. Consultar toolsUsed antes de repetir la petición.
+
+```json
+{"ok":false,"role":"USER","response":"AI_NOT_CONFIGURED","code":"AI_NOT_CONFIGURED","toolsUsed":[]}
+```
+
+| HTTP | Código | Motivo |
+| --- | --- | --- |
+| 400 | AI_INVALID_MESSAGE | Mensaje vacío o demasiado largo |
+| 401 | UNAUTHORIZED | Token inválido o vacío. No se consulta al proveedor |
+| 403 | AI_TOOL_NOT_ALLOWED | Función no ofrecida, no permitida o con argumentos prohibidos |
+| 422 | AI_TOOL_LIMIT_REACHED | Se solicitó una cuarta ejecución |
+| 500 | AI_TOOL_FAILED | Falló una operación local |
+| 502 | AI_INVALID_RESPONSE | Respuesta inválida, incompleta, vacía o con varias llamadas paralelas |
+| 503 | AI_NOT_CONFIGURED | URL o nombre de modelo inválido, modelo remoto o sin tamaño positivo |
+| 503 | OLLAMA_UNAVAILABLE | Servicio local inaccesible o error HTTP del servicio |
+| 503 | MODEL_NOT_FOUND | La etiqueta no está instalada o el chat respondió 404 |
+| 504 | OLLAMA_TIMEOUT | Se agotó el plazo de conexión, listado o chat |
+
+Si Axum rechaza el cuerpo se conserva el estado HTTP de extracción y se devuelve el texto fijo INVALID_REQUEST. El evento `agent_request` incluye únicamente fecha, rol, resultado, duración y `tool_calls` (ejecuciones iniciadas, incluidas las fallidas). No guarda mensajes, credenciales, respuestas ni resultados de herramientas. Si Ollama falla, las rutas convencionales siguen funcionando sin el proveedor.
+
 ## Sesión del CLI
 
 El CLI consulta primero `meribot/token.txt` en el directorio de datos del usuario (%APPDATA% en Windows). Solo cuando falta intenta leer el archivo antiguo y publicar una copia independiente sin sobrescribir un destino concurrente. Si el sistema de archivos no permite publicar la copia y el destino sigue ausente, conserva acceso mediante el archivo anterior. Los errores de lectura del destino se propagan.
