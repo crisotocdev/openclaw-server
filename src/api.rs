@@ -46,6 +46,29 @@ pub struct CmdRequest {
     pub confirmation_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct AgentRequest {
+    pub token: String,
+    pub message: String,
+}
+
+#[derive(Serialize)]
+pub struct UsedTool {
+    pub id: &'static str,
+    pub command: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentResponse {
+    pub ok: bool,
+    pub role: &'static str,
+    pub response: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
+    pub tools_used: Vec<UsedTool>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct CmdResponse {
     pub ok: bool,

@@ -31,6 +31,7 @@ pub(crate) enum Action {
     Login,
     Verify,
     Discover,
+    Agent(usize),
     Authenticate,
     Command(Option<&'static crate::tools::Tool>),
     Legacy,
@@ -50,6 +51,7 @@ impl Action {
             Self::Login => "LOGIN",
             Self::Verify => "VERIFY",
             Self::Discover => "TOOLS",
+            Self::Agent(_) => "agent_request",
             Self::Authenticate => "AUTH",
             Self::Legacy => "EVENT",
             Self::Command(Some(tool)) => tool.name,
@@ -59,13 +61,16 @@ impl Action {
 }
 
 fn line(role: Option<Rol>, action: Action, ok: bool, elapsed: Duration) -> String {
-    let event = serde_json::json!({
+    let mut event = serde_json::json!({
         "timestamp":Local::now().to_rfc3339(),
         "role":role.map(Rol::as_str).unwrap_or("UNKNOWN"),
         "action":action.label(),
         "result":if ok {"OK"}else{"ERROR"},
         "duration_ms":elapsed.as_millis() as u64,
     });
+    if let Action::Agent(calls) = action {
+        event["tool_calls"] = calls.into();
+    }
     format!("{event}\n")
 }
 
@@ -90,6 +95,24 @@ pub fn log_text(_text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_audit_has_only_metadata() {
+        let entry = line(
+            Some(Rol::User),
+            Action::Agent(2),
+            false,
+            Duration::from_millis(8),
+        );
+        let data: serde_json::Value = serde_json::from_str(&entry).unwrap();
+        assert_eq!(
+            data,
+            serde_json::json!({
+                "timestamp":data["timestamp"],"role":"USER","action":"agent_request",
+                "result":"ERROR","duration_ms":8,"tool_calls":2
+            })
+        );
+    }
+
     #[test]
     fn audit_omits_arguments_and_control_characters() {
         let entry = line(

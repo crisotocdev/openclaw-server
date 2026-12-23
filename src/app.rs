@@ -31,7 +31,14 @@ pub fn build_router() -> Router {
 
 /// Use a per-router configuration source without mutating process state.
 pub fn router_with_config(config: auth::ConfigLookup) -> Router {
-    STARTED_AT.get_or_init(Instant::now);
+    router_with_provider(config, Arc::new(crate::agent::OllamaProvider::new(config)))
+}
+
+pub(crate) fn router_with_provider(
+    config: auth::ConfigLookup,
+    provider: Arc<dyn crate::agent::AiProvider>,
+) -> Router {
+    let started_at = *STARTED_AT.get_or_init(Instant::now);
 
     let cors = CorsLayer::new()
         .allow_origin(Any) // para desarrollo
@@ -49,6 +56,10 @@ pub fn router_with_config(config: auth::ConfigLookup) -> Router {
             post(cmd).layer(Extension(Arc::new(Confirmations::default()))),
         )
         .route("/api/v1/tools", post(list_tools))
+        .route(
+            "/api/v1/agent",
+            post(crate::agent::handle).layer(Extension((provider, started_at))),
+        )
         .layer(cors)
         .with_state(config)
 }
