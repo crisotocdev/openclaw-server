@@ -47,7 +47,16 @@ impl Facts {
     }
 
     pub(super) fn verify(self, text: String) -> String {
-        if self.values.iter().all(|value| text.contains(value)) {
+        // A short Windows username can occur inside an unrelated word.
+        // Likewise a longer number can contain the expected measurement.
+        let word_char = |c: char| c.is_alphanumeric() || c == '_';
+        let contains_value = |value: &String| {
+            text.match_indices(value).any(|(start, matched)| {
+                !text[..start].ends_with(word_char)
+                    && !text[start + matched.len()..].starts_with(word_char)
+            })
+        };
+        if self.values.iter().all(contains_value) {
             text
         } else {
             self.fallback
@@ -78,6 +87,21 @@ mod tests {
                 .verify("Eres otro usuario".into())
                 .contains("otro usuario")
         );
+    }
+
+    #[test]
+    fn account_embedded_in_an_unrelated_word_is_not_a_valid_answer() {
+        for reply in [
+            "Consulta la ventana de inicio.",
+            "Usuario: otra_ana.",
+            "Usuario: ana99.",
+        ] {
+            let account = Facts::read(ResultKind::Account, "ana").unwrap().unwrap();
+            assert_eq!(
+                account.verify(reply.into()),
+                "La cuenta que ejecuta MeriCore es «ana»."
+            );
+        }
     }
 
     #[test]

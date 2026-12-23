@@ -149,6 +149,14 @@ async fn run(
     execution: &mut Execution,
     execute: fn(Rol, &'static Tool, Instant) -> Outcome,
 ) -> Result<String, AgentError> {
+    // Do not let the model substitute another local action for explicit
+    // PowerShell requests. Authorization still applies to every native call.
+    if message
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case("powershell") || word.eq_ignore_ascii_case("pwsh"))
+    {
+        return Err(AgentError::ToolNotAllowed);
+    }
     let allowed: Vec<_> = if social_only(message) {
         Vec::new()
     } else {

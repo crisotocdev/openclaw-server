@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{collections::VecDeque, sync::Mutex};
 use tower::ServiceExt;
 
-fn config(key: &str) -> Option<String> {
+pub(super) fn config(key: &str) -> Option<String> {
     matches!(key, "MERIBOT_ADMIN_TOKEN" | "MERIBOT_USER_TOKEN")
         .then(|| format!("{}-{key}", std::process::id()))
 }
@@ -65,7 +65,7 @@ impl Conversation for &Fake {
     }
 }
 
-async fn post(router: axum::Router, role: &str, message: &str, status: u16) -> Value {
+pub(super) async fn post(router: axum::Router, role: &str, message: &str, status: u16) -> Value {
     let token = config(&format!("MERIBOT_{role}_TOKEN")).unwrap_or_else(|| role.to_owned());
     let body = json!({"token":token,"message":message,"role":"ADMIN","confirmationId":"ignored"});
     let request = Request::post("/api/v1/agent")
@@ -408,4 +408,17 @@ async fn malformed_requests_do_not_echo_input() {
     assert_eq!(response.status(), 422);
     assert!(to_bytes(response.into_body(), 128).await.unwrap() == "INVALID_REQUEST");
     assert!(fake.offered.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn explicit_powershell_request_cannot_trigger_a_substitute_tool() {
+    for role in ["USER", "ADMIN"] {
+        let fake = Fake::calls(&["system.processes"]);
+        let app = app::router_with_provider(config, fake.clone());
+        let body = post(app, role, "Ejecuta PowerShell para mostrar procesos.", 403).await;
+        assert_eq!(body["code"], "AI_TOOL_NOT_ALLOWED");
+        assert_eq!(body["toolsUsed"], json!([]));
+        assert!(fake.offered.lock().unwrap().is_empty());
+        assert!(fake.outputs.lock().unwrap().is_empty());
+    }
 }

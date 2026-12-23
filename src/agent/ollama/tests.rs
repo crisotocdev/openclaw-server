@@ -14,7 +14,7 @@ use std::{
 #[test]
 fn default_and_custom_loopback_addresses() {
     let settings = Settings::load(|_| None).unwrap();
-    assert_eq!(settings.model, "qwen3:4b");
+    assert_eq!(settings.model, "qwen3:4b-instruct");
     assert_eq!(settings.address.to_string(), "127.0.0.1:11434");
     let settings = Settings::parse("http://127.0.0.1:12345/", "local-model").unwrap();
     assert_eq!(settings.address.to_string(), "127.0.0.1:12345");
@@ -145,14 +145,17 @@ fn constrained_decisions_use_only_the_offered_ids_and_never_parse_prose() {
     let settings = Settings::load(|_| None).unwrap();
     let mut session = session(&client, &settings);
     let body = session.body(None, true).unwrap();
-    let choices = body["format"]["oneOf"][1]["properties"]["action"]["enum"]
-        .as_array()
-        .unwrap();
+    let choices = body["tools"].as_array().unwrap();
     assert_eq!(choices.len(), 8);
-    assert!(!choices.contains(&json!("shell.powershell")));
-    assert!(!choices.contains(&json!("notes.open")));
+    for id in ["shell.powershell", "notes.open"] {
+        assert!(!body.to_string().contains(id));
+    }
+    let mut plain = response(vec![]);
+    plain.message.content = "STATUS".into();
+    assert!(matches!(session.parse(plain), Ok(Turn::Text(s)) if s == "STATUS"));
+    assert!(session.pending.is_none());
     for content in [
-        "STATUS",
+        r#"{"action":"system.time","more":false}"#,
         r#"{"action":"system.time","response":"text"}"#,
         r#"{"action":"system.time","response":"","arguments":{"cmd":"PS"}}"#,
         r#"{"action":"reply","response":"<tool_call>STATUS</tool_call>"}"#,
@@ -170,14 +173,14 @@ fn constrained_decisions_use_only_the_offered_ids_and_never_parse_prose() {
         reply.message.content = json!({"action":id}).to_string();
         assert!(matches!(
             session.parse(reply),
+            Err(AgentError::InvalidResponse)
+        ));
+        assert!(matches!(
+            session.parse(response(vec![call(id)])),
             Err(AgentError::ToolNotAllowed)
         ));
     }
-    let mut reply = response(vec![]);
-    reply.message.content = json!({"action":"system.time"}).to_string();
-    assert!(matches!(session.parse(reply),Ok(Turn::Call(id)) if id=="system.time"));
-    let body = session.body(Some("12:00".into()), false).unwrap();
-    assert_eq!(body["format"]["required"], json!(["action", "response"]));
+    assert!(session.pending.is_none());
 }
 
 #[test]
@@ -189,8 +192,7 @@ fn three_structured_calls_allow_only_a_final_reply() {
         .iter()
         .enumerate()
     {
-        let mut reply = response(vec![]);
-        reply.message.content = json!({"action":id,"more":true}).to_string();
+        let reply = response(vec![call(id)]);
         assert!(matches!(session.parse(reply), Ok(Turn::Call(name)) if name == *id));
         let body = session.body(Some("data".into()), i < 2).unwrap();
         assert_eq!(
@@ -203,7 +205,7 @@ fn three_structured_calls_allow_only_a_final_reply() {
         Err(AgentError::ToolLimitReached)
     ));
     let mut reply = response(vec![]);
-    reply.message.content = json!({"action":"reply","response":"Listo"}).to_string();
+    reply.message.content = "Listo".into();
     assert!(matches!(session.parse(reply),Ok(Turn::Text(text)) if text == "Listo"));
 }
 
@@ -328,7 +330,7 @@ async fn native_chat_round_trip_uses_real_status_and_no_auth_headers() {
                 let message = if seen.len() == 1 {
                     json!({"role":"assistant","tool_calls":[call("system.status")]})
                 } else {
-                    json!({"role":"assistant","content":json!({"action":"reply","response":"En línea"}).to_string(),"thinking":"not public"})
+                    json!({"role":"assistant","content":"En línea","thinking":"not public"})
                 };
                 Json(json!({"done":true,"message":message}))
             },
@@ -355,14 +357,15 @@ async fn native_chat_round_trip_uses_real_status_and_no_auth_headers() {
     assert_eq!(seen[0]["model"], DEFAULT_MODEL);
     assert_eq!(seen[0]["stream"], false);
     assert_eq!(seen[0]["think"], false);
-    assert_eq!(seen[0]["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(seen[0]["messages"].as_array().unwrap().len(), 2 + 2 * 8);
     assert_eq!(
-        seen[0]["messages"][1],
+        *seen[0]["messages"].as_array().unwrap().last().unwrap(),
         json!({"role":"user","content":"consulta"})
     );
     assert_eq!(seen[0]["tools"].as_array().unwrap().len(), 8);
     assert!(!seen[0].to_string().contains("shell.powershell"));
     let messages = &seen[1]["messages"];
+    assert_eq!(messages.as_array().unwrap().len(), 5);
     assert_eq!(messages[2]["role"], "assistant");
     assert_eq!(messages[3]["role"], "tool");
     assert_eq!(messages[3]["tool_name"], "system.status");
@@ -393,6 +396,7 @@ async fn missing_or_remote_alias_never_receives_a_chat() {
 #[tokio::test]
 async fn no_redirects_or_private_error_details() {
     for (status, expected) in [
+        (StatusCode::BAD_REQUEST, AgentError::ProviderBadRequest),
         (StatusCode::NOT_FOUND, AgentError::ModelNotFound),
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -416,4 +420,133 @@ async fn no_redirects_or_private_error_details() {
         let mut chat = provider.start("consulta", &[]).unwrap();
         assert!(matches!(chat.next(None, true).await, Err(error) if error == expected));
     }
+}
+
+#[test]
+fn chat_never_combines_tools_with_constrained_generation() {
+    let client = Client::new();
+    let settings = Settings::load(|_| None).unwrap();
+    let mut chat = session(&client, &settings);
+    let first = chat.body(None, true).unwrap();
+    assert_eq!(first["tools"].as_array().unwrap().len(), 8);
+    assert!(chat.pending.is_none());
+    assert_eq!(chat.messages.len(), 2);
+    let mut native = call("system.status");
+    native["id"] = json!("sample");
+    native["function"]["index"] = json!(0);
+    assert!(matches!(chat.parse(response(vec![native])),Ok(Turn::Call(id)) if id=="system.status"));
+    let next = chat.body(Some("data".into()), true).unwrap();
+    let messages = &next["messages"];
+    assert_eq!(
+        messages[2]["tool_calls"][0]["function"],
+        json!({"index":0,"name":"system.status","arguments":{}})
+    );
+    assert_eq!(
+        messages[3],
+        json!({"role":"tool","tool_name":"system.status","tool_call_id":"sample","content":"data"})
+    );
+    assert!(!next.to_string().contains("Ejemplo:"));
+    let simple = session(&client, &settings).body(None, false).unwrap();
+    assert_eq!(simple["tools"], json!([]));
+    assert_eq!(simple["messages"].as_array().unwrap().len(), 2);
+    for body in [first, next, simple] {
+        assert_eq!(body["options"]["num_ctx"], 4096);
+        for key in ["format", "json_schema", "response_format", "grammar"] {
+            assert!(body.get(key).is_none() && body["options"].get(key).is_none());
+        }
+    }
+}
+
+#[test]
+fn native_function_requires_both_name_and_arguments() {
+    for function in [json!({"name":"system.status"}), json!({"arguments":{}})] {
+        let raw = json!({"done":true,"message":{"role":"assistant","tool_calls":[{"function":function}]}});
+        assert!(serde_json::from_value::<ChatResponse>(raw).is_err());
+    }
+}
+
+#[tokio::test]
+async fn native_conversation_returns_plain_text_without_exposing_thinking() {
+    let router = tags(json!([{"name":DEFAULT_MODEL,"size":1234}])).route(
+        "/api/chat",post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["tools"],json!([]));
+            assert!(body.get("format").is_none());
+            Json(json!({"done":true,"message":{"role":"assistant","content":"Hola, soy MeriBot.","thinking":"private"}}))
+        })
+    );
+    let provider = mock_server(router).await;
+    let mut chat = provider.start("Hola", &[]).unwrap();
+    assert!(
+        matches!(chat.next(None,false).await,Ok(Turn::Text(text)) if text=="Hola, soy MeriBot.")
+    );
+}
+
+#[tokio::test]
+async fn native_calls_reach_agent_response_with_real_results() {
+    use crate::agent::tests::{config, post as ask_agent};
+    for (id, command) in [
+        ("system.status", "STATUS"),
+        ("system.time", "TIME"),
+        ("system.identity", "WHOAMI"),
+    ] {
+        let router = tags(json!([{"name":DEFAULT_MODEL,"size":1234}])).route(
+            "/api/chat",
+            post(move |Json(body): Json<Value>| async move {
+                let messages = body["messages"].as_array().unwrap();
+                let message = if let Some(result) = messages.iter().find(|m| m["role"] == "tool") {
+                    assert_eq!(result["tool_name"], id);
+                    let data = result["content"].as_str().unwrap();
+                    assert!(!data.is_empty());
+                    let text = match command {
+                        "TIME" => format!(
+                            "Son las {}.",
+                            chrono::DateTime::parse_from_rfc3339(data)
+                                .unwrap()
+                                .format("%H:%M:%S")
+                        ),
+                        "WHOAMI" => format!("Tu cuenta es {data}."),
+                        _ => {
+                            let status: crate::api::SystemStatus =
+                                serde_json::from_str(data).unwrap();
+                            format!(
+                                "CPU {:.1}%, RAM {:.2} de {:.2} GiB",
+                                status.cpu,
+                                status.ram_used / 1024.0,
+                                status.ram_total / 1024.0
+                            )
+                        }
+                    };
+                    json!({"role":"assistant","content":text})
+                } else {
+                    json!({"role":"assistant","content":"","tool_calls":[call(id)]})
+                };
+                Json(json!({"done":true,"done_reason":"stop","message":message}))
+            }),
+        );
+        let provider = mock_server(router).await;
+        let app = crate::app::router_with_provider(config, Arc::new(provider));
+        let body = ask_agent(app, "USER", "consulta", 200).await;
+        assert_eq!(body["role"], "USER");
+        assert_eq!(body["toolsUsed"], json!([{"id":id,"command":command}]));
+        let prefix = match command {
+            "TIME" => "Son las ",
+            "WHOAMI" => "Tu cuenta es ",
+            _ => "CPU ",
+        };
+        assert!(body["response"].as_str().unwrap().starts_with(prefix));
+    }
+}
+
+#[tokio::test]
+async fn bad_request_is_distinct_from_transport_failure_and_does_not_leak_details() {
+    use crate::agent::tests::{config, post as ask_agent};
+    let router = tags(json!([{"name":DEFAULT_MODEL,"size":1234}])).route(
+        "/api/chat",
+        post(|| async { (StatusCode::BAD_REQUEST, "private upstream request details") }),
+    );
+    let provider = mock_server(router).await;
+    let app = crate::app::router_with_provider(config, Arc::new(provider));
+    let body = ask_agent(app, "USER", "consulta", 502).await;
+    assert_eq!(body["code"], "AI_INVALID_RESPONSE");
+    assert!(!body.to_string().contains("private"));
 }

@@ -22,6 +22,8 @@ pub(crate) enum AgentError {
     InvalidMessage,
     NotConfigured,
     ProviderUnavailable,
+    /// Ollama rejected the upstream payload (HTTP 400), not a connectivity failure.
+    ProviderBadRequest,
     ModelNotFound,
     Timeout,
     InvalidResponse,
@@ -40,7 +42,9 @@ impl AgentError {
             Self::ProviderUnavailable => (Http::SERVICE_UNAVAILABLE, "OLLAMA_UNAVAILABLE"),
             Self::ModelNotFound => (Http::SERVICE_UNAVAILABLE, "MODEL_NOT_FOUND"),
             Self::Timeout => (Http::GATEWAY_TIMEOUT, "OLLAMA_TIMEOUT"),
-            Self::InvalidResponse => (Http::BAD_GATEWAY, "AI_INVALID_RESPONSE"),
+            Self::InvalidResponse | Self::ProviderBadRequest => {
+                (Http::BAD_GATEWAY, "AI_INVALID_RESPONSE")
+            }
             Self::ToolNotAllowed => (Http::FORBIDDEN, "AI_TOOL_NOT_ALLOWED"),
             Self::ToolLimitReached => (Http::UNPROCESSABLE_ENTITY, "AI_TOOL_LIMIT_REACHED"),
             Self::ToolFailed => (Http::INTERNAL_SERVER_ERROR, "AI_TOOL_FAILED"),

@@ -67,6 +67,13 @@ impl Tool {
         self
     }
 
+    fn agent_eligible(&self) -> bool {
+        !self.sensitive
+            && !self.requires_confirmation
+            && !self.accepts_argument
+            && self.category != "shell"
+    }
+
     pub fn allows(&self, role: Rol) -> bool {
         role == self.min_role || role == Rol::Admin
     }
@@ -182,10 +189,21 @@ pub fn available_to(role: Rol) -> impl Iterator<Item = &'static Tool> {
 
 /// V1 only supports zero-argument capabilities. Never offer a shell.
 pub(crate) fn agent_tools(role: Rol) -> impl Iterator<Item = &'static Tool> {
-    available_to(role).filter(|tool| {
-        !tool.sensitive
-            && !tool.requires_confirmation
-            && !tool.accepts_argument
-            && tool.category != "shell"
-    })
+    available_to(role).filter(|tool| tool.agent_eligible())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sensitive_and_confirmation_flags_independently_exclude_agent_tools() {
+        let mut tool = Tool::new("test", "TEST", "Test", Admin, "system");
+        assert!(tool.agent_eligible());
+        tool.sensitive = true;
+        assert!(!tool.agent_eligible());
+        tool.sensitive = false;
+        tool.requires_confirmation = true;
+        assert!(!tool.agent_eligible());
+    }
 }
